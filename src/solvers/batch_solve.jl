@@ -25,15 +25,15 @@ calling `instance_factory()`.
 """
 function solve_batch!(instance_factory::Function, config_path::AbstractString)
     config = _read_batch_config(config_path)
+    csv_path = _start_batch_summary!(config["output_folder_path"]; resume=false)
     results = Dict{String,RunStats}()
-    aggregate_rows = Dict{String,Any}[]
     for experiment in config["experiments"]
         name = experiment["name"]
         stats, aggregate_row = _solve_experiment(instance_factory, config, experiment)
         results[name] = stats
-        push!(aggregate_rows, aggregate_row)
+        aggregate_row["experiment_id"] = name
+        _append_batch_summary_csv!(csv_path, aggregate_row)
     end
-    _write_batch_summary_csv(config["output_folder_path"], aggregate_rows)
     return results
 end
 
@@ -48,8 +48,8 @@ for the run that is currently executed, so only one instance is alive at a time.
 function solve_batch!(instance_factories::AbstractVector, config_path::AbstractString)
     config = _read_batch_config(config_path)
     normalized_factories = _normalize_instance_factories(instance_factories)
+    csv_path = _start_batch_summary!(config["output_folder_path"]; resume=false)
     results = Dict{String,Dict{String,RunStats}}()
-    aggregate_rows = Dict{String,Any}[]
     for (instance_name, instance_factory) in normalized_factories
         instance_results = Dict{String,RunStats}()
         for experiment in config["experiments"]
@@ -64,12 +64,31 @@ function solve_batch!(instance_factories::AbstractVector, config_path::AbstractS
                 instance_name=instance_name,
             )
             instance_results[experiment_name] = stats
-            push!(aggregate_rows, aggregate_row)
+            aggregate_row["experiment_id"] = "$(instance_name)/$(experiment_name)"
+            _append_batch_summary_csv!(csv_path, aggregate_row)
         end
         results[instance_name] = instance_results
     end
-    _write_batch_summary_csv(config["output_folder_path"], aggregate_rows)
     return results
+end
+
+"""
+Return the path of `batch_summary.csv` in `output_folder_path`. Unless `resume`
+is set, an existing summary from an earlier batch is renamed to
+`batch_summary__previous_<timestamp>.csv`, so that the new batch starts with an
+empty summary. Rows are then appended after every run.
+"""
+function _start_batch_summary!(output_folder_path::AbstractString; resume::Bool)
+    mkpath(output_folder_path)
+    csv_path = joinpath(output_folder_path, "batch_summary.csv")
+    if !resume && isfile(csv_path)
+        stem, ext = splitext(csv_path)
+        previous = "$(stem)__previous_$(Dates.format(Dates.now(), "yyyymmdd_HHMMSS"))$(ext)"
+        mv(csv_path, previous; force=true)
+        rm(csv_path * ".bak"; force=true)
+        @info "Moved the summary of an earlier batch to $(previous)."
+    end
+    return csv_path
 end
 
 function _solve_experiment(

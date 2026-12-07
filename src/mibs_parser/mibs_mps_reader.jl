@@ -133,6 +133,13 @@ function _read_mps(file_path::String)
                     elseif bound_type == "UI"
                         is_integer = true
                         upper_bound = parse(Float64, parts[4])
+                    elseif bound_type == "FR"
+                        lower_bound = -Inf
+                        upper_bound = Inf
+                    elseif bound_type == "MI"
+                        lower_bound = -Inf
+                    elseif bound_type == "PL"
+                        upper_bound = Inf
                     elseif bound_type == "SC"
                         error("Semi-continuous variables (SC) are not supported.")
                     end

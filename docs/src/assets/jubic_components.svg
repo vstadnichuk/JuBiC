@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="420" viewBox="0 0 560 420" role="img" font-family="Helvetica, Arial, sans-serif">
+  <title>JuBiC components</title>
+  <desc>Networks and Benchmark use the Interface. The Interface compiles models for Core and AddOn solvers. AddOn depends on Core. Networks also implements Core subsolvers.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1 L9 5 L1 9" fill="none" stroke="#8a8a8a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <!-- consumers -->
+  <rect x="80" y="30" width="200" height="64" rx="8" fill="#6f6f6f"/>
+  <text x="180" y="57" fill="#ffffff" font-size="17" font-weight="bold" text-anchor="middle">Networks</text>
+  <text x="180" y="78" fill="#f0f0f0" font-size="13" text-anchor="middle">HNDP data, models, oracles</text>
+
+  <rect x="320" y="30" width="200" height="64" rx="8" fill="#6f6f6f"/>
+  <text x="420" y="57" fill="#ffffff" font-size="17" font-weight="bold" text-anchor="middle">Benchmark</text>
+  <text x="420" y="78" fill="#f0f0f0" font-size="13" text-anchor="middle">experiments, statistics</text>
+
+  <!-- interface -->
+  <rect x="80" y="160" width="440" height="64" rx="8" fill="#5b4fc4"/>
+  <text x="300" y="187" fill="#ffffff" font-size="17" font-weight="bold" text-anchor="middle">Interface</text>
+  <text x="300" y="208" fill="#f0eeff" font-size="13" text-anchor="middle">JuMP-style modeling, compatibility checks, compile, results</text>
+
+  <!-- solvers -->
+  <rect x="80" y="290" width="250" height="64" rx="8" fill="#17806a"/>
+  <text x="205" y="317" fill="#ffffff" font-size="17" font-weight="bold" text-anchor="middle">Core</text>
+  <text x="205" y="338" fill="#e6fff8" font-size="13" text-anchor="middle">GBC, BlC, subsolvers, statuses</text>
+
+  <rect x="370" y="290" width="150" height="64" rx="8" fill="#17806a"/>
+  <text x="445" y="317" fill="#ffffff" font-size="17" font-weight="bold" text-anchor="middle">AddOn</text>
+  <text x="445" y="338" fill="#e6fff8" font-size="13" text-anchor="middle">MibS, strong duality</text>
+
+  <!-- arrows -->
+  <line x1="180" y1="94" x2="180" y2="156" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#arr)"/>
+  <line x1="420" y1="94" x2="420" y2="156" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#arr)"/>
+  <line x1="205" y1="224" x2="205" y2="286" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#arr)"/>
+  <line x1="445" y1="224" x2="445" y2="286" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#arr)"/>
+  <line x1="370" y1="322" x2="334" y2="322" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#arr)"/>
+  <path d="M80 62 L45 62 L45 322 L76 322" fill="none" stroke="#8a8a8a" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arr)"/>
+
+  <!-- legend -->
+  <line x1="80" y1="392" x2="110" y2="392" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#arr)"/>
+  <text x="118" y="396" fill="#8a8a8a" font-size="13">uses</text>
+  <line x1="180" y1="392" x2="210" y2="392" stroke="#8a8a8a" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arr)"/>
+  <text x="218" y="396" fill="#8a8a8a" font-size="13">implements subsolvers of</text>
+</svg>

@@ -111,7 +111,7 @@ function solve_with_BlCLag!(inst::Instance, param::BlCLagparam)
         end
     else
         # print solution and collected data
-        print_collected_cuts(param, msol_cuts_mapping)
+        print_collected_cuts(param, Dict(k => [c[2] for c in v] for (k, v) in msol_cuts_mapping))
         if termination_status(master.model) == MOI.OPTIMAL || termination_status(master.model) == MOI.LOCALLY_SOLVED || termination_status(master.model) == MOI.TIME_LIMIT
             if primal_status(master.model) == MOI.FEASIBLE_POINT
                 mobj = objective_value(master.model)
@@ -196,13 +196,19 @@ function blclag_callback_function(cb_data, master::BlCLagMaster, sub_names, clps
 
             # Because of multi thread (and some start trouble I cannot explain) we resolve the subproblems for same master solution multiple times. 
             # To avoid this, we save the found cuts for each master solution and fall back on them before resolving the sub_problem
+            # The cache stores every generated cut with its value at this master solution (not only the
+            # violated ones): the same x can come back with different subObj values, and then a cut that
+            # was satisfied before can be violated now.
             msolkey = key_master_sol(x_vals, master.A)
             #@debug "The current master_key=$(msolkey) and the saved solutions are $(msol_cuts_mapping).")
             if haskey(msol_cuts_mapping, msolkey)
-                # if we already solved this sub_problem, we just recover the list of found lazy constraints 
-                lazy = msol_cuts_mapping[msolkey]
+                # if we already solved this sub_problem, we just recover the cuts violated by the current subObj values
+                for (subname, cutopt, pobj) in msol_cuts_mapping[msolkey]
+                    subObj_val[subname] - 1e-6 > pobj && push!(lazy, cutopt)
+                end
                 @debug "We recovered the lazy cuts for solution $(x_vals) without resolving subproblems."
             else
+                all_cuts = []
                 # solve each sub and add cut to list of cuts "lazy"
                 @debug "We found no saved lazy cuts for current solution and solve subproblems now."
                 results = Vector{Any}(undef, length(clps))
@@ -252,8 +258,9 @@ function blclag_callback_function(cb_data, master::BlCLagMaster, sub_names, clps
                     end
                     add_stat!(parameter.stats, "SepaTimeCut", result.cuttime)
 
+                    cutopt = @build_constraint(subObj[name(result.con)] <= result.cut)
+                    push!(all_cuts, (name(result.con), cutopt, result.pobj))
                     if subObj_val[name(result.con)] - 1e-6 > result.pobj
-                        cutopt = @build_constraint(subObj[name(result.con)] <= result.cut)
                         @debug "Adding BlC cut $(cutopt) generated from Lagrangian dual to the master problem for sub $(name(result.con.sub_solver))."
                         add_stat!(parameter.stats, "BlCLagCuts", 1)
                         push!(lazy, cutopt)
@@ -262,8 +269,8 @@ function blclag_callback_function(cb_data, master::BlCLagMaster, sub_names, clps
                     end
                 end
 
-                # save that we found lazy const. for this sol
-                msol_cuts_mapping[msolkey] = lazy
+                # save all cuts generated for this sol
+                msol_cuts_mapping[msolkey] = all_cuts
             end
 
             # add lazy cuts to master model

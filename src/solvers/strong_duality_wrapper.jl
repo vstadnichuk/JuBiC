@@ -18,6 +18,11 @@ The current trial implementation assumes:
 - `x_link` is a dictionary-like object keyed compatibly with `sub.A`
 
 The returned instance should be solved with JuBiC's existing `MIPparam`.
+
+Keyword arguments: `product_mode` (`:big_m` or `:indicator`) linearizes the
+products of leader variables and duals; `copy_master = false` builds the
+reformulation in `master_model` itself instead of a copy; `verbose = false`
+suppresses the informational messages.
 """
 function build_strong_duality_mip_instance(
     master_model::JuMP.Model,
@@ -27,9 +32,13 @@ function build_strong_duality_mip_instance(
     ;
     product_mode::Symbol=:big_m,
     block_callback::Union{Nothing,Function}=nothing,
+    copy_master::Bool=true,
+    verbose::Bool=true,
 )
-    @info "The generic strong-duality reformulation is currently an experimental feature."
-    @info "Model generation may take some time because JuBiC rebuilds fresh primal and dual blocks for all follower models."
+    if verbose
+        @info "The generic strong-duality reformulation is currently an experimental feature."
+        @info "Model generation may take some time because JuBiC rebuilds fresh primal and dual blocks for all follower models."
+    end
 
     x_link isa AbstractDict ||
         throw(ArgumentError("The current experimental strong-duality wrapper expects the linking variables `x_link` as a dictionary-like object keyed by the follower resources."))
@@ -38,8 +47,10 @@ function build_strong_duality_mip_instance(
     objective_sense(master_model) == MOI.MIN_SENSE ||
         throw(ArgumentError("The current experimental strong-duality wrapper only supports minimization master models."))
 
-    mip, ref_map = copy_model(master_model)
-    x_master = Dict(key => ref_map[var] for (key, var) in pairs(x_link))
+    # With `copy_master = false`, the reformulation is built directly in
+    # `master_model`, so the caller's variable references stay valid.
+    mip, ref_map = copy_master ? copy_model(master_model) : (master_model, nothing)
+    x_master = copy_master ? Dict(key => ref_map[var] for (key, var) in pairs(x_link)) : Dict(pairs(x_link))
 
     product_mode in (:big_m, :indicator) ||
         throw(ArgumentError("Unsupported strong-duality product_mode '$(product_mode)'. Supported values are :big_m and :indicator."))

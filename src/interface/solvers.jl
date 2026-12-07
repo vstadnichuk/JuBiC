@@ -1,0 +1,207 @@
+# Solver objects of the JuBiC Interface.
+#
+# A solver object only holds *solver parameters* (how an algorithm runs).
+# Properties of the problem instance (big-M values, custom follower
+# subsolvers, ...) are *model parameters* and live on the `JuBiCModel`.
+
+"""Supertype of all solver objects usable with `set_solver` / `optimize!`."""
+abstract type AbstractJuBiCSolver end
+
+"""
+    OutputOptions(; folder = nothing, format = "lp", debug = false, write_logs = false)
+
+Output settings shared by all solvers. With `folder = nothing`, a fresh
+temporary folder is used per solve.
+"""
+Base.@kwdef struct OutputOptions
+    folder::Union{Nothing,String} = nothing
+    format::String = "lp"
+    debug::Bool = false
+    write_logs::Bool = false
+end
+
+"""
+    GBC(; kwargs...)
+
+JuBiC's generalized Benders cuts solver (the default solver).
+
+# Solver parameters
+- `mip`: `SolverWrapper` for all MIPs/LPs (default: a new `GurobiSolver()`).
+- `time_limit = 3600.0`, `seed = 42`, `threads_master = 8`, `threads_sub = 8`.
+- `parallel_separation = false`, `parallel_subsolvers = 1`.
+- `pareto = PARETO_OPTIMALITY_ONLY`, `warmstart = true`, `trim_coeff = true`.
+- `partial_decomposition = true`: copy the LP relaxation of each follower into the master.
+- `big_m_with_lc = false`: strengthen cuts with BlC-style coefficients (needs bilevel-capable follower subsolvers).
+- `integer_objective = false`: the follower contributions to the leader objective are integral.
+- `infinity = 1e9`, `connector_s_bound = nothing`, `g_round_digit = 0`,
+  `pareto_band_tolerance = 1e-4`, `blc_pareto_band_tolerance = 1e-4`: numerical settings.
+- `output = OutputOptions()`.
+"""
+Base.@kwdef struct GBC <: AbstractJuBiCSolver
+    mip::Union{Nothing,SolverWrapper} = nothing
+    time_limit::Float64 = 3600.0
+    seed::Int = 42
+    threads_master::Int = 8
+    threads_sub::Int = 8
+    parallel_separation::Bool = false
+    parallel_subsolvers::Int = 1
+    pareto::ParetoCut = PARETO_OPTIMALITY_ONLY
+    warmstart::Bool = true
+    big_m_with_lc::Bool = false
+    trim_coeff::Bool = true
+    partial_decomposition::Bool = true
+    integer_objective::Bool = false
+    infinity::Float64 = 1e9
+    connector_s_bound::Union{Nothing,Float64} = nothing
+    g_round_digit::Int = 0
+    pareto_band_tolerance::Float64 = 1e-4
+    blc_pareto_band_tolerance::Float64 = 1e-4
+    output::OutputOptions = OutputOptions()
+end
+
+"""
+    BlC(; kwargs...)
+
+JuBiC's Benders-like cuts solver. The big-M values of the cuts are either
+provided by the user (model parameter, see `set_big_m`) or generated
+automatically through Lagrangian duals.
+
+# Solver parameters
+- `big_m = :auto_if_missing`: `:user` (use the model's big-M; warns and falls
+  back to automatic generation if missing), `:auto` (always generate), or
+  `:auto_if_missing` (use the model's big-M if set for all followers, otherwise generate).
+- `follower = :auto`: bilevel subsolver used with automatic big-M generation, which needs one for every follower:
+  `:auto` (the custom bilevel subsolver set with `set_bilevel_subsolver`; a follower without one makes the model incompatible),
+  `:jump` (built-in bilevel JuMP subsolver; needs big-M values itself), or `:mibs` (bilevel subproblems solved by MibS).
+- `mip`, `time_limit = 3600.0`, `seed = 42`, `threads_master = 8`, `threads_sub = 8`,
+  `parallel_separation = false`, `parallel_subsolvers = 1`, `integer_objective = false`.
+- Automatic big-M only: `pareto = PARETO_OPTIMALITY_ONLY`, `warmstart = true`,
+  `infinity = 1e9`, `blc_pareto_band_tolerance = 1e-4`.
+- `output = OutputOptions()`.
+"""
+Base.@kwdef struct BlC <: AbstractJuBiCSolver
+    big_m::Symbol = :auto_if_missing
+    follower::Symbol = :auto
+    mip::Union{Nothing,SolverWrapper} = nothing
+    time_limit::Float64 = 3600.0
+    seed::Int = 42
+    threads_master::Int = 8
+    threads_sub::Int = 8
+    parallel_separation::Bool = false
+    parallel_subsolvers::Int = 1
+    integer_objective::Bool = false
+    pareto::ParetoCut = PARETO_OPTIMALITY_ONLY
+    warmstart::Bool = true
+    infinity::Float64 = 1e9
+    blc_pareto_band_tolerance::Float64 = 1e-4
+    output::OutputOptions = OutputOptions()
+end
+
+"""
+    MibS(; time_limit = 3600.0, mip = nothing, output = OutputOptions())
+
+The MibS solver (AddOn). Several followers are merged into one lower level.
+`mip` is only used while building the MibS input.
+"""
+Base.@kwdef struct MibS <: AbstractJuBiCSolver
+    time_limit::Float64 = 3600.0
+    mip::Union{Nothing,SolverWrapper} = nothing
+    output::OutputOptions = OutputOptions()
+end
+
+"""
+    StrongDuality(; product = :indicator, mip = nothing, time_limit = 3600.0,
+                    seed = 42, threads = 8, output = OutputOptions())
+
+Strong-duality reformulation (AddOn, experimental). Every follower is replaced
+by its LP relaxation, its dual and a strong-duality constraint, which gives one
+single-level MIP that is solved directly. The result is only correct if the LP
+relaxation of every follower has an integral optimal solution for every leader
+decision (for example, a totally unimodular follower); JuBiC does not check this.
+
+# Solver parameters
+- `product = :indicator`: linearization of the products of leader variables and
+  duals; `:indicator` (indicator constraints) or `:big_m` (needs big-M values
+  bounding the duals, set with `set_big_m`).
+- `mip`, `time_limit`, `seed`, `threads`, `output`: as for the other solvers.
+"""
+Base.@kwdef struct StrongDuality <: AbstractJuBiCSolver
+    product::Symbol = :indicator
+    mip::Union{Nothing,SolverWrapper} = nothing
+    time_limit::Float64 = 3600.0
+    seed::Int = 42
+    threads::Int = 8
+    output::OutputOptions = OutputOptions()
+end
+
+solver_name(s::AbstractJuBiCSolver) = string(nameof(typeof(s)))
+
+_output(s::AbstractJuBiCSolver) = s.output
+
+_mip_wrapper(s::AbstractJuBiCSolver) = isnothing(s.mip) ? GurobiSolver() : s.mip
+
+"""
+    set_solver(model::JuBiCModel, solver::AbstractJuBiCSolver)
+
+Select the solver used by `optimize!(model)`. Without a call, `GBC()` is used.
+"""
+function set_solver(m::JuBiCModel, solver::AbstractJuBiCSolver)
+    m.solver = solver
+    return nothing
+end
+
+"""Return the solver `optimize!(model)` will use."""
+selected_solver(m::JuBiCModel) = isnothing(m.solver) ? GBC() : m.solver
+
+############ Solver registry (used by configuration files / Benchmark) ############
+
+const _SOLVER_REGISTRY = Dict{String,Any}(
+    "GBC" => GBC,
+    "BlC" => BlC,
+    "MibS" => MibS,
+    "StrongDuality" => StrongDuality,
+)
+
+"""
+    register_solver!(name::AbstractString, constructor)
+
+Make a solver constructible from configuration data via `solver_from_config`.
+"""
+function register_solver!(name::AbstractString, constructor)
+    _SOLVER_REGISTRY[String(name)] = constructor
+    return nothing
+end
+
+"""
+    solver_from_config(config::AbstractDict) -> AbstractJuBiCSolver
+
+Build a solver object from a dictionary such as
+`Dict("solver" => "GBC", "time_limit" => 60, "pareto" => "OPT")`. All
+remaining entries are passed as keyword arguments.
+"""
+function solver_from_config(config::AbstractDict)
+    haskey(config, "solver") || throw(ArgumentError("The solver configuration needs an entry \"solver\"."))
+    name = String(config["solver"])
+    haskey(_SOLVER_REGISTRY, name) || throw(ArgumentError(
+        "Unknown solver \"$(name)\". Known solvers: $(join(sort(collect(keys(_SOLVER_REGISTRY))), ", ")).",
+    ))
+    kwargs = Dict{Symbol,Any}()
+    for (key, value) in config
+        key == "solver" && continue
+        kwargs[Symbol(key)] = _config_value(Symbol(key), value)
+    end
+    return _SOLVER_REGISTRY[name](; kwargs...)
+end
+
+function _config_value(key::Symbol, value)
+    if key == :pareto && value isa AbstractString
+        lookup = Dict("None" => PARETO_NONE, "OPT" => PARETO_OPTIMALITY_ONLY, "Both" => PARETO_OPTIMALITY_AND_FEASIBILITY)
+        haskey(lookup, value) || throw(ArgumentError("Unknown pareto setting \"$(value)\". Use None, OPT, or Both."))
+        return lookup[value]
+    elseif key in (:big_m, :follower, :product) && value isa AbstractString
+        return Symbol(value)
+    elseif key == :output && value isa AbstractDict
+        return OutputOptions(; (Symbol(k) => v for (k, v) in value)...)
+    end
+    return value
+end

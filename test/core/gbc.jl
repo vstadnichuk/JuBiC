@@ -1,0 +1,359 @@
+using JuBiC, JuMP, Gurobi, BilevelJuMP
+import JuBiC: ConSubsolCut, ConnectorLP, SubSolution, SubSolver, genBenders_cut!,
+    _compute_opt_cut_blc_g_coefficients, _compute_opt_cut_k_coefficients,
+    _sanitize_nonnegative_opt_cut_coefficient
+
+# GBC_TEST_OBJ_ATOL and the simple bilevel instances are defined in testutils.jl / fixtures.
+_gbc_test_tempdir() = JuBiC.repo_local_tempdir("tests", "gbc"; prefix="gbc_test")
+
+mutable struct MockNumericDuplicateSubSolver <: SubSolver
+    name::String
+    mip_model::Model
+    A::Vector{Int}
+end
+
+function JuBiC.name(sub_solver::MockNumericDuplicateSubSolver)
+    return sub_solver.name
+end
+
+function JuBiC.check(sub_solver::MockNumericDuplicateSubSolver, params::SolverParam)
+    return nothing
+end
+
+function JuBiC.capacity_linking(sub_solver::MockNumericDuplicateSubSolver, a, params::SolverParam)
+    return 1
+end
+
+function JuBiC.compute_lower_bound_master_contribution(
+    sub_solver::MockNumericDuplicateSubSolver,
+    params::SolverParam,
+    time_limit,
+)
+    return 0.0
+end
+
+function JuBiC.solve_sub_for_x(
+    sub_solver::MockNumericDuplicateSubSolver,
+    xvals,
+    params::SolverParam,
+    time_limit,
+)
+    return true, 0.0, 1.0e9, Dict(a => 0.0 for a in sub_solver.A)
+end
+
+function JuBiC.separation!(
+    sub_solver::MockNumericDuplicateSubSolver,
+    sval,
+    gvals,
+    kvals::Dict,
+    params::SolverParam,
+    time_limit,
+)
+    return SubSolution(true, 0.0, 1000.0, sval - 1.0, [1])
+end
+
+function JuBiC.set_nthreads(sub_solver::MockNumericDuplicateSubSolver, n)
+    return nothing
+end
+
+
+"""
+    simple_bilevel_example()
+
+Generates a very simple MIP bilevel problem and solves it using the GBC solver.
+
+# Description
+
+The upper-level problem is:
+
+    min x1 -x2 + 10y2
+    s.t.
+        x1, x2 in {0,1}
+
+The lower-level problem is:
+
+    min -y1 -y2
+    s.t.
+        y1 <= x1
+        y2 <= x2
+        y1 = 1
+        y1, y2 in {0,1}
+
+The optimal solution is: x1 = 1 and x2 = 0.
+"""
+function test_gbc_simple_bilevel()
+    model = generate_gbc_simple_bilevel_instance()
+
+    parameter = GBCparam(
+        GurobiSolver(),
+        true,
+        logging_folder * "/gbc_simple_bilevel",
+        "lp",
+        PARETO_OPTIMALITY_ONLY,
+    )
+    parameter.stats.data["enable_output_logs"] = true
+
+    mkpath(logging_folder * "/gbc_simple_bilevel")
+    stats = solve_instance!(model, parameter)
+
+    @test haskey(stats.data, "Opt") && isapprox(stats.data["Opt"], 1; atol=GBC_TEST_OBJ_ATOL)
+end
+
+function test_gbc_solver_instance_io_roundtrip()
+    instance = generate_gbc_simple_bilevel_instance()
+    export_dir = _gbc_test_tempdir()
+    output_GBC_solver_instance(instance, export_dir)
+
+    @test isfile(joinpath(export_dir, "master.lp"))
+    @test isfile(joinpath(export_dir, "sub_Sub0.lp"))
+    @test isfile(joinpath(export_dir, "metadata.json"))
+
+    imported = read_GBC_solver_instance(export_dir, GurobiSolver())
+    @test imported.master isa Master
+    @test length(imported.subproblems) == 1
+    @test imported.subproblems[1] isa SubSolverJuMP
+
+    solve_dir = _gbc_test_tempdir()
+    parameter = GBCparam(
+        GurobiSolver(),
+        true,
+        solve_dir,
+        "lp",
+        PARETO_OPTIMALITY_ONLY,
+    )
+    parameter.stats.data["enable_output_logs"] = true
+
+    stats = solve_instance!(imported, parameter)
+    @test haskey(stats.data, "Opt")
+    @test isapprox(stats.data["Opt"], 1; atol=GBC_TEST_OBJ_ATOL)
+end
+
+
+"""
+    feasibility_cuts_test()
+
+Simple test for generation of feasibility cuts. the solver is required to solve a bilevel problem with first level.
+
+# Description
+
+The upper-level problem is:
+
+    min x1 + x2
+    s.t.
+        x1, x2 in {0,1}
+
+The lower-level problem is:
+
+    min 100
+    s.t.
+        y1 <= x1
+        y2 <= x2
+        y1 + y2 = 2
+        y1, y2 in {0,1}
+
+The two feasibility cuts x1 >= 1 and x2 >= 1 should be generated.
+"""
+function test_gbc_feasibility_cuts()
+    # common ressources
+    A = [1, 2]
+
+    # names of subs
+    nsub = "SubFeas0"
+
+    # master MIP
+    mm = Model(optimizer)
+
+    @variable(mm, x[A], Bin)
+    @objective(mm, Min, x[1] + x[2])
+    xdict = Dict(a => x[a] for a in A)
+    master = Master(mm, A, xdict, [nsub])
+
+    # subproblem 
+    sub = Model(optimizer)
+
+    @variable(sub, y[1:2], Bin)
+    @constraint(sub, cB, y[1] + y[2] == 2)
+    sub_obj = @expression(sub, AffExpr(100))
+    @objective(sub, Min, sub_obj)
+    master_sub_obj = AffExpr(0)
+    subS = SubSolverJuMP(
+        nsub,
+        sub,
+        A,
+        y,
+        master_sub_obj,
+        sub_obj,
+        timelimit -> (false, 0)
+    )
+
+    # set model to silent and continue
+    set_silent(sub)
+    model = Instance(master, [subS])
+
+    gbc_logging_folder = logging_folder * "/gbc_feasibility_cuts"
+    parameter = GBCparam(
+        GurobiSolver(),
+        true,
+        gbc_logging_folder,
+        "lp",
+        PARETO_OPTIMALITY_ONLY,
+    )
+    parameter.stats.data["enable_output_logs"] = true
+
+    mkpath(gbc_logging_folder)
+    stats = solve_instance!(model, parameter)
+
+
+    # check whether the cuts x1 >= 1 and x2 >= 1 were generated
+    cuts_collection = gbc_logging_folder * "/mastercuts_collection.txt"
+    cuts_content = if isfile(cuts_collection) read(cuts_collection, String) else "" end
+    # Julia may qualify the displayed types when this suite runs in a module.
+    cuts_content = replace(cuts_content, "JuMP." => "")
+    @test occursin("ScalarConstraint{AffExpr, MathOptInterface.GreaterThan{Float64}}(x[1], MathOptInterface.GreaterThan{Float64}(1.0))", cuts_content)
+    @test occursin("ScalarConstraint{AffExpr, MathOptInterface.GreaterThan{Float64}}(x[2], MathOptInterface.GreaterThan{Float64}(1.0))", cuts_content)
+end
+
+
+
+function test_gbc_duplicate_cut_numerical_guard()
+    A = [1]
+
+    master = Model(optimizer)
+    @variable(master, x[A], Bin)
+    link_vars = Dict(a => x[a] for a in A)
+
+    sub_model = Model(optimizer)
+    set_silent(sub_model)
+    sub_solver = MockNumericDuplicateSubSolver("SubNumericDuplicate", sub_model, A)
+
+    connector_lp = Model(optimizer)
+    set_silent(connector_lp)
+    @variable(connector_lp, s <= 1.0e9)
+    @variable(connector_lp, k[A] >= 0)
+    @variable(connector_lp, 0 <= g <= 1.0e9)
+    @constraint(connector_lp, s == 1.0e9)
+    @constraint(connector_lp, g == 1.0e6)
+    @constraint(connector_lp, k[1] == 0.0)
+
+    duplicate_cut = ConSubsolCut([1], 1000.0, 0.0)
+    connector = ConnectorLP(
+        connector_lp,
+        A,
+        link_vars,
+        sub_solver,
+        0.0,
+        nothing,
+        ConSubsolCut[duplicate_cut],
+        0,
+        Dict{Symbol,Any}(),
+    )
+
+    parameter = GBCparam(
+        GurobiSolver(),
+        false,
+        _gbc_test_tempdir(),
+        "lp",
+        PARETO_NONE,
+        60.0,
+    )
+
+    feas, cut, bigMcut, pobj = genBenders_cut!(connector, Dict(1 => 0.0), parameter, 60.0)
+
+    @test !feas
+    @test bigMcut === nothing
+    @test pobj ≈ 1.0e9
+    @test cut.constant > 0.0
+    @test haskey(parameter.stats.data, "Opt_status_override")
+    @test parameter.stats.data["Opt_status_override"] == "Numerics"
+    @test haskey(parameter.stats.data, "GBCStatus")
+    @test parameter.stats.data["GBCStatus"] == "Numerics"
+    @test length(connector.my_subsolutions) == 1
+    @test isempty(connector.numeric_state)
+end
+
+function test_gbc_opt_cut_coefficient_refactor_helpers()
+    A = [1, 2]
+
+    master = Model(optimizer)
+    @variable(master, x[A], Bin)
+    link_vars = Dict(a => x[a] for a in A)
+
+    sub_model = Model(optimizer)
+    set_silent(sub_model)
+    sub_solver = MockNumericDuplicateSubSolver("SubCoeffHelper", sub_model, A)
+
+    connector_lp = Model(optimizer)
+    set_silent(connector_lp)
+    @variable(connector_lp, s)
+    @variable(connector_lp, k[A] >= 0)
+    @variable(connector_lp, g >= 0)
+
+    connector = ConnectorLP(
+        connector_lp,
+        A,
+        link_vars,
+        sub_solver,
+        0.0,
+        nothing,
+        ConSubsolCut[],
+        0,
+        Dict{Symbol,Any}(),
+    )
+
+    parameter = GBCparam(
+        GurobiSolver(),
+        false,
+        _gbc_test_tempdir(),
+        "lp",
+        PARETO_NONE,
+        60.0,
+    )
+    parameter.stats.data["enable_output_logs"] = true
+    parameter = GBCparam(
+        parameter.solver,
+        parameter.debbug_out,
+        parameter.output_folder_path,
+        parameter.file_format_output,
+        parameter.stats,
+        parameter.runtime,
+        parameter.seed,
+        parameter.threads_master,
+        parameter.threads_sub_con,
+        parameter.parallel_separation,
+        parameter.pareto,
+        parameter.warmstart,
+        parameter.bigMwithLC,
+        true,
+        parameter.infinity_num,
+        parameter.g_round_digit,
+        parameter.integer_obj,
+        parameter.pareto_band_tolerance,
+        parameter.blc_pareto_band_tolerance,
+    )
+    parameter.stats.data["enable_output_logs"] = true
+
+    kvals = Dict(1 => 10.0, 2 => 3.0)
+    k_coeffs = _compute_opt_cut_k_coefficients(connector, kvals, 7.0, parameter)
+    @test k_coeffs[1] == 7.0
+    @test k_coeffs[2] == 3.0
+
+    blc_g_coeffs = _compute_opt_cut_blc_g_coefficients(
+        connector,
+        Dict(1 => 5.0, 2 => 1.0),
+        2.0,
+        7.0,
+        parameter,
+    )
+    @test blc_g_coeffs[1] == 7.0
+    @test blc_g_coeffs[2] == 2.0
+
+    @test _sanitize_nonnegative_opt_cut_coefficient(-1e-10, "test", connector) == 0.0
+    @test_throws JuBiC.NumericalIssueException _sanitize_nonnegative_opt_cut_coefficient(-1.0, "test", connector)
+end
+
+test_gbc_simple_bilevel()
+test_gbc_solver_instance_io_roundtrip()
+test_gbc_feasibility_cuts()
+test_gbc_two_follower()
+test_gbc_duplicate_cut_numerical_guard()
+test_gbc_opt_cut_coefficient_refactor_helpers()
