@@ -21,25 +21,21 @@ on improving this, but progress is gradual.
 For implementing a custom solver or subsolver, the most practical starting point
 is currently the HNDP example:
 
-- [HNDP Motivation](../networks/motivation.md)
-- [HNDP Instances](../networks/instances.md)
+- [Bilevel Network Design](../networks/motivation.md)
+- [Network Instance Generation](../networks/instances.md)
 - [HNDP Solver Models](../networks/solvers.md)
 - [HNDP A* Subsolver Tutorial](../networks/astar_tutorial.md)
-- [HNDP Benchmark Pipeline](../networks/benchmarks.md)
 
 The HNDP code shows how an application-specific problem family is generated,
-converted into JuBiC wrappers, solved with different JuBiC methods, and tested
-through the benchmark pipeline. In many cases, the most efficient way to build a
-new application is to start from this example and adapt the relevant parts to
-the new setting.
+converted into JuBiC wrappers, and solved with different JuBiC methods. In many
+cases, the most efficient way to build a new application is to start from this
+example and adapt the relevant parts to the new setting.
 
 The core files worth inspecting are:
 
 - `examples/HNDP/hndp_instances.jl`
-- `examples/HNDP/hndp_network_generation.jl`
 - `examples/HNDP/hndp_model_generation.jl`
 - `examples/HNDP/hndp_astar_wrapper.jl`
-- `examples/HNDP/hndp_experiment_runner.jl`
 
 ## Developer Perspective
 

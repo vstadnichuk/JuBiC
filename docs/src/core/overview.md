@@ -131,7 +131,7 @@ a wrapper yourself or [contact us](../index.md#Contact).
 
 `solve_instance!` returns a `RunStats` object. It stores the main status, objective value, runtime, and solver-specific statistics collected during the solve.
 
-JuBiC also provides benchmark pipeline utilities for automated experiment runs. These pipelines execute generated instances through the same solver interface and write collected statistics to CSV files. The HNDP documentation shows this workflow in more detail in [HNDP Benchmark Pipeline](../networks/benchmarks.md).
+For automated experiment runs, see [Batch Experiments](../benchmark/index.md).
 
 ## Typical Decomposition Build Pattern
 

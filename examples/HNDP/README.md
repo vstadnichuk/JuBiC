@@ -1,26 +1,38 @@
-# HNDP examples
+# Network design examples
 
-Start Julia from the repository root with `julia --project=. --threads=2`.
-The HNDP example APIs are loaded with `include`; they are not package exports.
+Start Julia from the repository root with `julia --project=.`. The example APIs
+are loaded with `include`; they are not package exports.
 
-- [Instance generators and construction examples](NETWORK_GENERATION.md):
-  constrained shortest paths, layered/single-layer competition, multimodal bike
-  stations, transit expansion, and saved networks.
-- [Solver comparison and solve examples](HNDP_SOLVER_OVERVIEW.md): BlC, BlCLag,
-  GBC, MiBS, strong duality, path enumeration, and hybrid formulations.
-- [General generation configuration](network_generation_example.json).
-- [Small multimodal strong-duality configuration](multimodal_example.json).
+| File | Content |
+|---|---|
+| `hndp_generator.jl` | `generate_network_instance(spec)`: the instance generator, see [NETWORK_GENERATION.md](NETWORK_GENERATION.md) |
+| `hndp_network_generation.jl`, `hndp_instances.jl` | helpers of the generator, saving and reading instances, the instance types |
+| `hndp_interface.jl` | `build_hndp_model(hndp)`: the bilevel model (arc formulation) in Interface syntax |
+| `hndp_path_model.jl` | `build_hndp_path_model(hndp)`: the bilevel model with enumerated paths |
+| `run_hndp_experiments.jl` | batch experiments with `run_experiments` |
+| `hndp_model_generation.jl`, `hndp_astar_wrapper.jl` | path enumeration, big-M rules, and the A* search used by the models |
 
-Run the two multimodal examples with a working Gurobi license:
+## Batch experiments
+
+`run_hndp_experiments.jl` solves generated or saved instances in the arc and/or
+path formulation with the Interface solvers. The configuration contains the
+instances, the formulations, and a `solvers` object read with
+`solver_from_config`:
 
 ```sh
-julia --project=. --threads=2 examples/HNDP/run_hndp_manifest.jl examples/HNDP/multimodal_example.json tmp_compare/hndp_multimodal_example
+julia --project=. examples/HNDP/run_hndp_experiments.jl examples/HNDP/hndp_experiments_example.json tmp/hndp_example
 ```
 
-Append `--dry-run` to generate and count jobs without solving. Custom runs can
-also supply a directory containing `instances.json`, `models.json`, and
-`params.json`. The solver implementations are in `hndp_model_generation.jl`;
-the generic batch runner is `hndp_experiment_runner.jl`.
+Append `--dry-run` to count the runs. The results are written to
+`<output_folder>/batch_summary.csv`; running the script again resumes an
+interrupted batch.
 
-Generated output belongs under `tmp/` or `tmp_compare/`, or another directory
-you choose.
+## Tests
+
+```sh
+julia --project=. test/runtests.jl networks
+```
+
+The group has three files: `hndp_generator_tests.jl` (`networks/generator`),
+`hndp_arc_model_tests.jl` (`networks/arc_model`), and `hndp_path_model_tests.jl`
+(`networks/path_model`); `hndp_tests_common.jl` holds the toy instances.

@@ -1,76 +1,50 @@
 # Tests
 
-The test suite is a component of its own. It covers all other components and
-is organized by the block it tests.
-
-## Running the tests
-
-From the repository root (Gurobi license required):
+There are multiple unit tests for JuBiC, testing the different components.
+Run them from the repository root (Gurobi license required):
 
 ```sh
-julia --project=. test/runtests.jl                    # default groups
-julia --project=. test/runtests.jl interface core     # selected groups
+julia --project=. test/runtests.jl                            # default groups
+julia --project=. test/runtests.jl core interface             # whole groups
+julia --project=. test/runtests.jl core/numerics addon/mibs   # single test files
+julia --project=. test/runtests.jl list                       # all tests
+julia --threads 2 --project=. test/runtests.jl parallel       # parallel separation
 ```
 
-The groups are `core`, `addon`, `interface`, `benchmark`, `integration`, and
-`networks`. They can also be selected with the environment variable
-`JUBIC_TEST_GROUPS` (comma- or space-separated), which is useful with
-`Pkg.test`.
-
+The selection can also be given in the environment variable `JUBIC_TESTS`
+(comma- or space-separated) or as `Pkg.test("JuBiC"; test_args=["core/gbc"])`.
 With `JUBIC_TEST_VERBOSE=1`, the results are printed per group and per file.
-All groups run inside one top-level test set, so a failing group does not stop
-the remaining groups.
+A failing file does not stop the remaining ones.
 
 ## Overview
 
-The default groups contain 454 tests (version 0.7). The `networks` group is
-not run by default, because it solves HNDP instances and is slow.
+Currently, there are 291 tests, partitioned into the following components. The
+`networks` group is not run by default. Without MibS or a second Julia thread,
+the tests that need them are skipped with a warning and counted as *broken*.
 
-| Group / file | Tested solvers and features | Tests |
+| Test | Tested features | Tests |
 |---|---|---|
-| **`core`** (`test/core/`) | | **119** |
-| `gbc.jl` | GBC: optimality and feasibility cuts, two followers, instance input and output, numerical guards | 28 |
-| `blclag.jl` | BlC with automatic big-M (BlCLag): bilevel subsolver requirement, numerical guards | 10 |
-| `bilevel_subsolver.jl` | GBC and BlCLag with the bilevel JuMP subsolver | 8 |
-| `oracle_subsolver.jl` | `SubSolverOracle` with GBC, BlC, and as bilevel subsolver | 38 |
-| `labeling.jl` | Labeling and path enumeration of the A* subsolver | 10 |
-| `status.jl` | Mapping of the solver statuses to MathOptInterface | 25 |
-| **`addon`** (`test/addon/`) | | **6** |
-| `mibs.jl` | MibS, directly and through the Interface | 6 |
-| **`interface`** (`test/interface/`) | | **292** |
-| `modeling.jl` | Levels, variables, linking, objectives, model parameters | 40 |
-| `compatibility.jl` | Compatibility checks for all solvers | 74 |
-| `solve.jl` | Solving with GBC, BlC, and StrongDuality; results and values | 71 |
-| `custom_subsolver.jl` | Custom and bilevel subsolvers with GBC and BlC | 34 |
-| `config.jl` | Solver objects and solvers from configuration data | 19 |
-| `io.jl` | Reading and writing BOBILib files | 32 |
-| `experiments.jl` | `run_experiments` | 22 |
-| **`benchmark`** (`test/benchmark/`) | | **15** |
-| `batch.jl` | Core batch runner with GBC, BlC, and BlCLag | 15 |
-| **`integration`** (`test/integration/`) | | **22** |
-| `integration_v06.jl` | Compatibility with v0.6: constructors, cost-aware big-M, branching priorities, parallel workers | 22 |
-| **`networks`** (`examples/HNDP/`) | HNDP model generation and solves (not run by default) | – |
-
-## MibS-dependent tests
-
-Tests that need MibS are skipped when MibS does not work in the current
-environment. This is controlled by `JUBIC_TEST_MIBS`:
-
-| Value | Behaviour |
-|---|---|
-| `auto` (default) | Probe once by solving a tiny bilevel model with a 20-second limit |
-| `1` | Assume MibS works and run the tests |
-| `0` | Skip MibS tests |
-
-Skipped tests are reported as *broken* in the test summary.
-
-## Shared helpers
-
-- `test/testutils.jl`: optimizer factory, logging folder, tolerances,
-  `mibs_available()`, and the `@mibs_testset` macro.
-- `test/fixtures/simple_bilevel.jl`: the toy problem as Core instances
-  (GBC, BlC, BlCLag), a two-follower example, the same problems written with
-  the Interface, and enumeration-based custom subsolvers.
-
-New tests go into the folder of the component they test, and are registered in
-`GROUP_FILES` in `test/runtests.jl`.
+| **`core`** (`test/core/`) | | **87** |
+| `core/labeling` | Labeling and path enumeration of the A* subsolver | 10 |
+| `core/status` | Table of all solver status labels and their MathOptInterface status | 51 |
+| `core/gbc` | GBC: optimality and feasibility cuts, two followers, instance input and output | 12 |
+| `core/blclag` | BlC with automatic big-M: bilevel subsolver requirement, bilevel JuMP subsolver | 6 |
+| `core/numerics` | Numerical safeguards of the cut generation (GBC and BlC) | 8 |
+| **`parallel`** (`test/parallel/`) | | **2** |
+| `parallel/gbc` | GBC with two follower workers separating concurrently (needs 2 threads) | 2 |
+| **`addon`** (`test/addon/`) | | **26** |
+| `addon/mibs` | MibS directly and through the Interface, general and integer linking, coupling constraints (needs MibS) | 17 |
+| `addon/strong_duality` | StrongDuality on the simple and the facility example | 9 |
+| **`interface`** (`test/interface/`) | | **164** |
+| `interface/modeling` | Model creation with the Interface macros | 21 |
+| `interface/compatibility` | Table of all compatibility rules; models without followers | 58 |
+| `interface/coupling` | `@coupling`; coupling constraints with BlC, StrongDuality, and GBC | 13 |
+| `interface/mapping` | Mapping from the Interface to the Core and AddOn solvers | 25 |
+| `interface/custom_subsolver` | Custom subsolvers with GBC and BlC; status and message of subsolver errors | 12 |
+| `interface/io` | Reading and writing BOBILib files, including linking and coupling rows | 35 |
+| **`benchmark`** (`test/benchmark/`) | | **12** |
+| `benchmark/experiments` | `run_experiments` with models and solvers, summary rows | 12 |
+| **`networks`** (`examples/HNDP/`, not run by default) | | **114** |
+| `networks/generator` | Generator functions | 39 |
+| `networks/arc_model` | Arc-based formulations | 29 |
+| `networks/path_model` | Path-based formulations | 46 |

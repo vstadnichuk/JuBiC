@@ -187,5 +187,4 @@ For JSON-driven runs, `branching_rule` is `"default"`, `"linking_first"`, or
 `"fixed_linking_order"`. The setting is stored in the parameter statistics by
 the configuration loader. For direct API use, set
 `params.stats.data["branching_rule"]` to the selected string before solving.
-See [Numerics and Status Codes](../core/numerics_and_status.md) and the
-[HNDP parameter reference](../generated/hndp/formulations.md).
+See [Numerics and Status Codes](../core/numerics_and_status.md).

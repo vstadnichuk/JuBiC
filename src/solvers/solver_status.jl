@@ -66,6 +66,14 @@ function JuMP.termination_status(stats::RunStats)
 end
 
 """
+    record_solver_error!(stats::RunStats, err)
+
+Store the message of an exception that ended a solve under the key `"Error"`
+(as `MibSSolver` does), so that callers such as the Interface can report it.
+"""
+record_solver_error!(stats::RunStats, err) = (stats.data["Error"] = sprint(showerror, err); nothing)
+
+"""
     has_solution(status::MOI.TerminationStatusCode) -> Bool
 
 Return whether a run with this status may carry a primal solution.

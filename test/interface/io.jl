@@ -4,14 +4,15 @@ using JuBiC, JuMP, Test
 _io_gbc(; kwargs...) = GBC(; time_limit=60.0, threads_master=1, threads_sub=1, integer_objective=true, kwargs...)
 const _EXAMPLE2 = joinpath(@__DIR__, "..", "..", "docs", "src", "addon")
 
-_io_link_keys(model) = Set(followers(model)[1].data.resources)
+_io_general_keys(model) = Set(g[1] for g in followers(model)[1].data.general_links)
 
-@testset "read_bobilib: general linking with copies" begin
-    # follower: y1 <= x1, y2 <= x2, x1 + y2 >= 1; x1 appears in two follower
-    # rows of different types (copy), x2 in one direct link
+@testset "read_bobilib: linking rows" begin
+    # follower rows C1: y1 <= x1, C2: y2 <= x2 (links), C3: x1 + y2 >= 1 (general, stored as written)
     model = read_bobilib(joinpath(_EXAMPLE2, "example2.mps"), joinpath(_EXAMPLE2, "example2.aux"))
     @test length(followers(model)) == 1
-    @test _io_link_keys(model) == Set(["X1", "X1_compl", "X2"])
+    @test Set(followers(model)[1].data.resources) == Set(["C1", "C2"])
+    @test _io_general_keys(model) == Set(["C3"])
+    @test num_variables(model.leader) == 2                    # no complements in the stored model
     @test check_compatibility(model, _io_gbc()).status == COMPATIBLE
     @test optimize!(model, _io_gbc()).status == MOI.OPTIMAL
     @test objective_value(model) ≈ 1.0
@@ -26,7 +27,7 @@ function _io_write(dir, name, mps, aux)
     return joinpath(dir, name * ".mps"), joinpath(dir, name * ".aux")
 end
 
-@testset "read_bobilib: complement linking" begin
+@testset "read_bobilib: general linking row" begin
     # leader min -x + 3y, follower min -y s.t. y + x <= 1: optimum x = 1, y = 0, objective -1
     dir = mktempdir()
     mps = """
@@ -48,8 +49,8 @@ end
     """
     aux = "@NAME\ncompl\n@MPS\ncompl.mps\n@NUMVARS\n1\n@NUMCONSTRS\n1\n@VARSBEGIN\nY -1.\n@VARSEND\n@CONSTRSBEGIN\nC1\n@CONSTRSEND\n"
     model = read_bobilib(_io_write(dir, "compl", mps, aux)...)
-    @test _io_link_keys(model) == Set(["X_compl"])
-    @test num_variables(followers(model)[1].data.model) == 1         # no copies needed
+    @test _io_general_keys(model) == Set(["C1"])
+    @test num_variables(followers(model)[1].data.model) == 1
     @test optimize!(model, _io_gbc()).status == MOI.OPTIMAL
     @test objective_value(model) ≈ -1.0
     @test value(model, variable_by_name(model, "X")) ≈ 1.0
@@ -57,7 +58,7 @@ end
 
 @testset "read_bobilib: unsupported and coupling instances" begin
     dir = mktempdir()
-    # continuous leader variable in a follower constraint
+    # non-binary leader variable in a follower constraint
     mps = """
     NAME          cont
     ROWS
@@ -74,16 +75,19 @@ end
     ENDATA
     """
     aux = "@NAME\ncont\n@MPS\ncont.mps\n@NUMVARS\n1\n@NUMCONSTRS\n1\n@VARSBEGIN\nY 1.\n@VARSEND\n@CONSTRSBEGIN\nC1\n@CONSTRSEND\n"
-    @test_throws JuBiC.UnsupportedInstanceFormatError read_bobilib(_io_write(dir, "cont", mps, aux)...)
+    model = read_bobilib(_io_write(dir, "cont", mps, aux)...)     # stored as written, reported by the check
+    @test :nonbinary_linking in [i.code for i in check_compatibility(model, _io_gbc()).issues]
 
-    # leader constraint containing a follower variable: read, but incompatible
+    # leader row containing a follower variable: a coupling constraint, rejected by GBC, written back as upper row
     mps = replace(mps, "UP bnd X 5" => "BV bnd X")
     aux = "@NAME\ncont\n@MPS\ncont.mps\n@NUMVARS\n1\n@NUMCONSTRS\n0\n@VARSBEGIN\nY 1.\n@VARSEND\n@CONSTRSBEGIN\n@CONSTRSEND\n"
     model = read_bobilib(_io_write(dir, "coupling", mps, aux)...)
+    @test [c[1] for c in model.couplings] == ["C1"]
     report = check_compatibility(model, _io_gbc())
     @test report.status == INCOMPATIBLE
     @test :coupling_constraint in [i.code for i in report.issues]
-    @test_throws ArgumentError write_bobilib(model, "coupling"; folder=dir)
+    back = read_bobilib(write_bobilib(model, "coupling_back"; folder=dir)...)
+    @test length(back.couplings) == 1
 end
 
 @testset "write_bobilib round trip" begin

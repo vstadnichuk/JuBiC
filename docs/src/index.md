@@ -103,9 +103,9 @@ If you use JuBiC in research, cite:
 The core of JuBiC, in particular the decomposition algorithms, was initially
 written by humans. AI tools (Claude and Codex) were subsequently used
 extensively to generate large parts of the code base and of this documentation.
-AI-generated contributions are reviewed and tested, but parts of the code and
-documentation may still contain errors or be harder to read than hand-written
-text.
+All AI-generated contributions are reviewed and tested. If you nevertheless find
+an error or a passage that is hard to read, please contact us, and we will try
+to resolve it.
 
 ## Contact
 

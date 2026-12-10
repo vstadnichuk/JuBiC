@@ -88,9 +88,13 @@ function _resources_and_links(m::JuBiCModel, leader_map)
     return A, link
 end
 
-"""Copy of a follower model with objective `min c`, plus its y variables, r and c."""
-function _copy_follower(f::FollowerData, r::AffExpr, optimizer)
+"""
+Copy of a follower model with objective `min c`, plus its y variables, r and c.
+`refmaps`, if given, receives the map from the user's to the copied variables.
+"""
+function _copy_follower(f::FollowerData, r::AffExpr, optimizer; refmaps=nothing)
     fm, refmap = copy_model(f.model)
+    isnothing(refmaps) || (refmaps[f.name] = refmap)
     set_optimizer(fm, optimizer)
     set_silent(fm)
     c = _remap(_follower_objective(f), refmap)
@@ -198,6 +202,174 @@ function _pad_oracle(f, own::Vector)
     end
 end
 
+############ Transformation of general linking constraints ############
+#
+# GBC and StrongDuality need linking constraints of the basic form
+# `u <= v` (u a binary follower variable, v a binary leader variable). General
+# linking constraints (stored as written, see `add_linking_constraint!`) are
+# transformed exactly on a copy of the model:
+#
+# Integer variables with bounds in [0, 1] count as binary and are declared
+# binary in the copy.
+#
+# - One binary follower variable y and one leader variable x (any coefficients,
+#   `<=`, `>=` or `==`): every infeasible point (y0, x0) of the constraint is
+#   excluded by one linking `u <= v`, with u = y if y0 = 1 else 1 - y, and
+#   v = x if x0 = 0 else 1 - x. Resource keys: `a` for `y <= x`, and
+#   `(a, :y_compl)`, `(a, :x_compl)`, `(a, :y_compl_x_compl)` for the others.
+# - Otherwise: every leader variable x of the constraint gets a binary follower
+#   copy x_c, linked by `x_c <= x` (key `(x, :copy)`) and `1 - x_c <= 1 - x`
+#   (key `(x, :copy_compl)`); the two links force x_c = x. The constraint is
+#   added to the follower with x replaced by x_c.
+#
+# The complements are binary variables fixed by `x + (1 - x) == 1` (leader) and
+# `y + (1 - y) == 1` (follower).
+
+const _LINK_KEY_SUFFIX = Dict((1, 0) => nothing, (0, 0) => :y_compl, (1, 1) => :x_compl, (0, 1) => :y_compl_x_compl)
+
+"""Complements and copies created while transforming one model."""
+struct _LinkingCache
+    leader_complements::Dict{VariableRef,VariableRef}                   # x => 1 - x
+    follower_complements::Dict{Tuple{String,VariableRef},VariableRef}   # (follower, y) => 1 - y
+    copies::Dict{Tuple{String,VariableRef},VariableRef}                 # (follower, x) => follower copy of x
+end
+_LinkingCache() = _LinkingCache(Dict(), Dict(), Dict())
+
+function _leader_complement!(t::JuBiCModel, cache::_LinkingCache, x::VariableRef)
+    return get!(cache.leader_complements, x) do
+        xbar = @variable(t.leader, base_name = JuMP.name(x) * "_compl", binary = true)
+        @constraint(t.leader, x + xbar == 1)
+        xbar
+    end
+end
+
+function _follower_complement!(g::FollowerData, cache::_LinkingCache, y::VariableRef)
+    return get!(cache.follower_complements, (g.name, y)) do
+        ybar = @variable(g.model, base_name = JuMP.name(y) * "_compl", binary = true)
+        @constraint(g.model, y + ybar == 1)
+        ybar
+    end
+end
+
+function _follower_copy!(t::JuBiCModel, g::FollowerData, cache::_LinkingCache, x::VariableRef)
+    return get!(cache.copies, (g.name, x)) do
+        xc = @variable(g.model, base_name = JuMP.name(x) * "_copy", binary = true)
+        xbarc = @variable(g.model, base_name = JuMP.name(x) * "_compl_copy", binary = true)
+        @constraint(g.model, xc + xbarc == 1)
+        _add_link!(t, g, (x, :copy), xc, x)
+        _add_link!(t, g, (x, :copy_compl), xbarc, _leader_complement!(t, cache, x))
+        xc
+    end
+end
+
+function _satisfies(value::Float64, sense::Symbol; tol=1e-9)
+    sense == :le && return value <= tol
+    sense == :ge && return value >= -tol
+    return abs(value) <= tol
+end
+
+"""Add the general linking constraint `func <sense> 0` (in variables of `t` and `g`) in the basic form."""
+function _transform_general_link!(t::JuBiCModel, g::FollowerData, cache::_LinkingCache, key, func::AffExpr, sense::Symbol)
+    ys = [v for v in keys(func.terms) if JuMP.owner_model(v) === g.model]
+    xs = [v for v in keys(func.terms) if JuMP.owner_model(v) === t.leader]
+    if length(ys) == 1 && length(xs) == 1 && is_binary(ys[1])
+        y, x = ys[1], xs[1]
+        a, b, c = func.terms[y], func.terms[x], JuMP.constant(func)
+        for (y0, x0) in ((1, 0), (0, 0), (1, 1), (0, 1))
+            _satisfies(a * y0 + b * x0 + c, sense) && continue
+            u = y0 == 1 ? y : _follower_complement!(g, cache, y)
+            v = x0 == 0 ? x : _leader_complement!(t, cache, x)
+            suffix = _LINK_KEY_SUFFIX[(y0, x0)]
+            _add_link!(t, g, isnothing(suffix) ? key : (key, suffix), u, v)
+        end
+        return nothing
+    end
+    copied = AffExpr(JuMP.constant(func))
+    for (var, coef) in func.terms
+        add_to_expression!(copied, coef, var in xs ? _follower_copy!(t, g, cache, var) : var)
+    end
+    sense == :le ? @constraint(g.model, copied <= 0) :
+    sense == :ge ? @constraint(g.model, copied >= 0) : @constraint(g.model, copied == 0)
+    return nothing
+end
+
+"""Declare integer variables with bounds in [0, 1] binary."""
+function _binarize!(model::JuMP.Model)
+    for v in all_variables(model)
+        if !is_binary(v) && _is_binary_valued(v)
+            unset_integer(v)
+            set_binary(v)
+        end
+    end
+end
+
+"""Whether `m` has general linking constraints, or links with integer variables bounded in [0, 1]."""
+_needs_transformation(m::JuBiCModel) = any(m.followers) do f
+    !isempty(f.general_links) || any(a -> !all(is_binary, f.links[a]), f.resources)
+end
+
+"""
+    _direct_linking_model(m) -> (model, variable map)
+
+A copy of `m` in which integer variables with bounds in [0, 1] are binary and
+all general linking constraints are transformed into the basic form `u <= v`,
+and the map from the variables of `m` to the variables of the copy. Returns
+`(m, nothing)` if nothing needs to be changed. The user's model is never
+modified.
+"""
+function _direct_linking_model(m::JuBiCModel)
+    _needs_transformation(m) || return m, nothing
+    t = JuBiCModel(solver=m.solver)
+    t.leader, leader_ref = copy_model(m.leader)
+    _binarize!(t.leader)
+    vmap = Dict{VariableRef,VariableRef}(v => leader_ref[v] for v in all_variables(m.leader))
+    for f in m.followers
+        g = FollowerData(f.name)
+        g.model, follower_ref = copy_model(f.model)
+        _binarize!(g.model)
+        merge!(vmap, Dict(v => follower_ref[v] for v in all_variables(f.model)))
+        g.objective_sense, g.objective, g.has_objective = f.objective_sense, _remap(f.objective, vmap), f.has_objective
+        g.subsolver, g.bilevel_subsolver, g.big_m = f.subsolver, f.bilevel_subsolver, f.big_m
+        push!(t.followers, g)
+        for a in f.resources
+            y, x = f.links[a]
+            _add_link!(t, g, a, vmap[y], vmap[x])
+        end
+    end
+    t.upper_sense, t.upper_objective, t.has_upper_objective = m.upper_sense, _remap(m.upper_objective, vmap), m.has_upper_objective
+    t.big_m = m.big_m
+    append!(t.couplings, [(key, _remap(func, vmap), sense) for (key, func, sense) in m.couplings])
+    cache = _LinkingCache()
+    for (f, g) in zip(m.followers, t.followers), (key, func, sense) in f.general_links
+        _transform_general_link!(t, g, cache, key, _remap(func, vmap), sense)
+    end
+    return t, vmap
+end
+
+_needs_direct_linking(::Union{GBC,BlC,StrongDuality}) = true
+_needs_direct_linking(::AbstractJuBiCSolver) = false
+
+"""
+    compile_model(model, solver, report, wrapper) -> CompiledModel
+
+Compile `model` for `solver`. For GBC and StrongDuality, general linking
+constraints are transformed into the interdiction form first; BlC accepts only
+the interdiction form. The leader map refers to the user's variables.
+"""
+function compile_model(m::JuBiCModel, s::AbstractJuBiCSolver, report::CompatibilityReport, wrapper::SolverWrapper)
+    _needs_direct_linking(s) || return compile(m, s, report, wrapper)
+    b = _ReportBuilder()
+    _check_binary_linking!(b, m, s)
+    s isa BlC && _check_interdiction_linking!(b, m, s)
+    isempty(b.issues) || throw(ArgumentError(join((i.message for i in b.issues), "\n")))
+    t, vmap = _direct_linking_model(m)
+    isnothing(vmap) && return compile(m, s, report, wrapper)
+    compiled = compile(t, s, report, wrapper)
+    leader_map = Dict{VariableRef,VariableRef}(v => compiled.leader_map[vmap[v]] for v in all_variables(m.leader)
+                                               if haskey(compiled.leader_map, vmap[v]))
+    return CompiledModel(compiled.instance, leader_map, compiled.objective_offset)
+end
+
 ############ Compilation per solver ############
 
 """
@@ -247,21 +419,31 @@ function compile(m::JuBiCModel, s::GBC, report::CompatibilityReport, wrapper::So
     return CompiledModel(Instance(master, subs), leader_map, 0.0)
 end
 
-"""Build the high-point relaxation: leader + all follower blocks with linking."""
+"""Add the coupling constraints of `m` to `target`, with `vmap` mapping the user's variables."""
+function _add_couplings!(target, m::JuBiCModel, vmap)
+    for (_, func, sense) in m.couplings
+        _add_sense_constraint!(target, _remap(func, vmap), sense)
+    end
+end
+
+"""Build the high-point relaxation: leader + all follower blocks with linking + coupling constraints."""
 function _build_hpr(m::JuBiCModel, optimizer)
     hpr, leader_map = _copy_leader(m, optimizer)
     A, link = _resources_and_links(m, leader_map)
     _, r_terms = _split_upper_objective(m)
     leader_obj = objective_function(hpr)
     c_terms = Dict{String,AffExpr}()
+    all_vars = Dict{VariableRef,Any}(leader_map)
     for f in m.followers
         vmap = _copy_block!(hpr, f.model; relax=false, prefix="hpr_$(f.name)_")
+        merge!(all_vars, vmap)
         for a in f.resources
             @constraint(hpr, vmap[f.links[a][1]] <= link[a])
         end
         add_to_expression!(leader_obj, _remap(r_terms[f.name], vmap))
         c_terms[f.name] = _remap(_follower_objective(f), vmap)
     end
+    _add_couplings!(hpr, m, all_vars)
     @objective(hpr, Min, leader_obj)
     return hpr, leader_map, A, link, r_terms, c_terms
 end
@@ -366,25 +548,62 @@ function compile(m::JuBiCModel, s::StrongDuality, report::CompatibilityReport, w
     _, link = _resources_and_links(m, leader_map)
     _, r_terms = _split_upper_objective(m)
     subs = Any[]
+    refmaps = Dict{String,Any}()
     for f in m.followers
-        fm, fA, y, r, c = _copy_follower(f, r_terms[f.name], optimizer)
+        fm, fA, y, r, c = _copy_follower(f, r_terms[f.name], optimizer; refmaps=refmaps)
         relax_integrality(fm)   # exact only if the follower's LP relaxation is integral
         push!(subs, SubSolverJuMP(f.name, fm, fA, y, r, c))
     end
     big_m_by_follower = Dict{String,Any}(f.name => _big_m_function(m, f) for f in m.followers)
     big_m = (a, follower) -> big_m_by_follower[follower](a)
+    # coupling constraints on the primal follower variables of the reformulation
+    add_couplings = function (mip, x_master, block_data)
+        all_vars = Dict{VariableRef,Any}(leader_map)
+        for (f, block) in zip(m.followers, block_data), var in all_variables(f.model)
+            all_vars[var] = block.primal_var_map[refmaps[f.name][var]]
+        end
+        _add_couplings!(mip, m, all_vars)
+    end
     instance = build_strong_duality_mip_instance(leader, link, subs, big_m;
-        product_mode=s.product, copy_master=false, verbose=false)
+        product_mode=s.product, copy_master=false, verbose=false,
+        block_callback=isempty(m.couplings) ? nothing : add_couplings)
     return CompiledModel(instance, leader_map, 0.0)
 end
 
+"""
+MibS gets the model as written: the leader and the coupling constraints in the
+upper level, all followers (merged) in the lower level, linking constraints
+`y <= x` and general linking constraints as lower-level constraints.
+"""
 function compile(m::JuBiCModel, s::MibS, report::CompatibilityReport, wrapper::SolverWrapper)
-    # Reuse the GBC compilation without partial decomposition and transform it.
-    gbc = compile(m, GBC(partial_decomposition=false), report, wrapper)
-    leader_obj, _ = _split_upper_objective(m)
-    _, r_terms = _split_upper_objective(m)
+    bm = BilevelJuMP.BilevelModel()
+    vmap = Dict{VariableRef,Any}()
+    for var in all_variables(m.leader)
+        vmap[var] = _create_variable!(Upper(bm), var)
+    end
+    _add_constraints!(Upper(bm), m.leader, vmap)
+    remap(expr) = JuMP.constant(expr) + sum((coef * vmap[var] for (var, coef) in expr.terms); init=0.0)
+    for f in m.followers
+        for var in all_variables(f.model)
+            vmap[var] = _create_variable!(Lower(bm), var)
+        end
+        _add_constraints!(Lower(bm), f.model, vmap)
+        for a in f.resources
+            y, x = f.links[a]
+            @constraint(Lower(bm), vmap[y] <= vmap[x])
+        end
+        for (_, func, sense) in f.general_links
+            _add_sense_constraint!(Lower(bm), remap(func), sense)
+        end
+    end
+    for (_, func, sense) in m.couplings       # coupling constraints in the upper level
+        _add_sense_constraint!(Upper(bm), remap(func), sense)
+    end
+    leader_obj, r_terms = _split_upper_objective(m)
+    upper = remap(leader_obj) + sum((remap(r) for r in values(r_terms)); init=0.0)
+    @objective(Upper(bm), Min, upper)
+    @objective(Lower(bm), Min, sum((remap(_follower_objective(f)) for f in m.followers); init=0.0))
     # MibS ignores objective constants, so they are added back afterwards.
     offset = JuMP.constant(leader_obj) + sum(JuMP.constant(r) for r in values(r_terms); init=0.0)
-    instance = transform_GBC_to_MibS(gbc.instance, wrapper)
-    return CompiledModel(instance, Dict{VariableRef,VariableRef}(), offset)
+    return CompiledModel(Instance(MibSMaster(bm), nothing), Dict{VariableRef,VariableRef}(), offset)
 end

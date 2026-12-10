@@ -9,20 +9,19 @@ const HNDP_GENERATED = joinpath(@__DIR__, "src", "generated", "hndp")
 mkpath(HNDP_GENERATED)
 for (source, target) in [
     ("NETWORK_GENERATION.md", "generators.md"),
-    ("HNDP_SOLVER_OVERVIEW.md", "formulations.md"),
 ]
     text = read(joinpath(HNDP_SOURCE, source), String)
     text = replace(text,
         "](NETWORK_GENERATION.md)" => "](generators.md)",
-        "](HNDP_SOLVER_OVERVIEW.md)" => "](formulations.md)",
-        "](hndp_network_generation.jl)" => "]($(REPO_URL)/blob/$(SOURCE_REF)/examples/HNDP/hndp_network_generation.jl)",
+        "](hndp_generator.jl)" => "]($(REPO_URL)/blob/$(SOURCE_REF)/examples/HNDP/hndp_generator.jl)",
+        "](hndp_network_generation.jl)" =>"]($(REPO_URL)/blob/$(SOURCE_REF)/examples/HNDP/hndp_network_generation.jl)",
         "](hndp_model_generation.jl)" => "]($(REPO_URL)/blob/$(SOURCE_REF)/examples/HNDP/hndp_model_generation.jl)",
         "](../../src/solvers/solver_parameters.jl)" => "]($(REPO_URL)/blob/$(SOURCE_REF)/src/solvers/solver_parameters.jl)",
     )
     metadata = "```@meta\nEditURL = \"$(REPO_URL)/blob/$(SOURCE_REF)/examples/HNDP/$(source)\"\n```\n\n"
     write(joinpath(HNDP_GENERATED, target), metadata * text)
 end
-for name in ("multimodal_example.json", "network_generation_example.json")
+for name in ("hndp_experiments_example.json",)
     cp(joinpath(HNDP_SOURCE, name), joinpath(HNDP_GENERATED, name); force=true)
 end
 
@@ -52,6 +51,8 @@ makedocs(
                 "Models and Levels" => "interface/models.md",
                 "Variables, Constraints, and Objectives" => "interface/modeling.md",
                 "Linking" => "interface/linking.md",
+                "Transformation of Linking Constraints" => "interface/linking_transformation.md",
+                "Coupling Constraints" => "interface/coupling.md",
                 "Big-M Values" => "interface/big_m.md",
                 "Parameters" => "interface/parameters.md",
                 "Parallelization" => "interface/parallelization.md",
@@ -95,20 +96,13 @@ makedocs(
         ],
         "Networks" => [
             "Introduction" => "networks/index.md",
-            "Motivation" => "networks/motivation.md",
-            "Instances" => "networks/instances.md",
-            "Generator Reference and Examples" => "generated/hndp/generators.md",
-            "Solver Models" => "networks/solvers.md",
-            "Formulation and Parameter Reference" => "generated/hndp/formulations.md",
-            "A* Subsolver Tutorial" => "networks/astar_tutorial.md",
-            "Example: Routing Follower Oracle" => "networks/routing_oracle.md",
-            "HNDP Benchmark Pipeline" => "networks/benchmarks.md",
+            "Bilevel Network Design" => "networks/motivation.md",
+            "Network Instance Generation" => "networks/instances.md",
+            "Network Instance Parameters" => "generated/hndp/generators.md",
+            "Models and Formulations" => "networks/solvers.md",
+            "A* Routing Subsolver" => "networks/astar_tutorial.md",
+            "Batch Experiments" => "networks/experiments.md",
         ],
         "Tests" => "tests/index.md",
-        "Development" => [
-            "Package Structure" => "development/package_structure.md",
-            "Building the Documentation" => "development/documentation.md",
-            "Roadmap" => "development/design.md",
-        ],
     ]
 )

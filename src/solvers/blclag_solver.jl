@@ -102,11 +102,13 @@ function solve_with_BlCLag!(inst::Instance, param::BlCLagparam)
             new_stat!(param.stats, "BlCLagStatus", "Terminate_MibS")
             new_stat!(param.stats, "Opt_status", "Terminate_MibS")
             param.stats.data["Opt_status_override"] = "Terminate_MibS"
+            record_solver_error!(param.stats, e)
         else
             @error "BlCLagSolver suffered an error: $e"
             @error stacktrace(catch_backtrace())
             #showerror(stdout, e, catch_backtrace())
             new_stat!(param.stats, "BlCLagStatus", "Terminate")
+            record_solver_error!(param.stats, e)
             #rethrow(e) 
         end
     else

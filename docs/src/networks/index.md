@@ -1,32 +1,33 @@
 # JuBiC Networks
 
-JuBiC Networks contains the application code for **hazmat network design
-problems (HNDP)** from hazardous materials transportation: a leader (for
-example an authority) decides which arcs of a network are open for hazmat
-transport, and each carrier (follower) routes its shipment through the
-resulting network, while the leader minimizes its costs and the risk of the
-chosen routes. It is both a
-showcase of JuBiC's solvers and the main source of benchmark instances.
+One of the original goals of JuBiC was to provide efficient solution methods for
+various classes of bilevel network design problems. While JuBiC has since grown
+into a general solver framework, it still contains many algorithms dedicated to
+special classes of bilevel network design problems. In these problems, a leader,
+for example an authority or a network operator, decides which arcs of a network
+are open, and the followers, for example carriers or travelers, route their
+shipments or trips through the resulting network.
 
-Networks provides the parts that are specific to the application:
+One of the original instance classes are **hazmat network design problems
+(HNDP)**. The leader is an authority that decides which roads to forbid for the
+transport of hazardous materials. Each carrier then chooses a cost-minimal route
+through the remaining network, and the authority minimizes the risk of the
+induced routes. Over time, we moved on to further applications such as
+**transit network design**, for example the placement of mobility hubs in a
+city or the expansion of a public transport network.
 
-- instance data and generators (road networks, layered and multimodal
-  networks, demand), see [Instances](instances.md) and the
-  [generator reference](../generated/hndp/generators.md),
-- the bilevel models and their single-level reformulations (arc- and
-  path-based models), see [Solver models](solvers.md) and the
-  [formulation reference](../generated/hndp/formulations.md),
-- problem-specific follower subsolvers, such as the
-  [A* routing subsolver](astar_tutorial.md) and the
-  [routing oracle example](routing_oracle.md),
-- the [HNDP benchmark pipeline](benchmarks.md).
+JuBiC Networks contains the following components:
 
-The general solvers live in [Core](../core/index.md) and
-[AddOn](../addon/index.md). For example, the path-based model is a compact MIP
-built here and solved with the AddOn's compact MIP wrapper.
+- the [bilevel network design model](motivation.md),
+- [instance generators](instances.md) for different classes of network design
+  problems, with the [list of parameters](../generated/hndp/generators.md),
+- functions that build the [bilevel formulation](solvers.md) of a generated
+  instance,
+- an example of how to deploy specialized subsolvers: the
+  [A* routing subsolver](astar_tutorial.md),
+- [batch experiments](experiments.md) on generated instances.
 
 !!! note "Location in the repository"
     The Networks code currently lives in `examples/HNDP/`. It is not loaded by
-    `using JuBiC`; include `examples/HNDP/hndp_model_generation.jl`.
-
-Start with the [motivation](motivation.md).
+    `using JuBiC`; include `examples/HNDP/hndp_generator.jl` for the instance
+    generator and `examples/HNDP/hndp_path_model.jl` for the models.

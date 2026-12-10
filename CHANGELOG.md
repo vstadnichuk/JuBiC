@@ -1,39 +1,78 @@
 # Changelog
 
-## 0.7.0 (In development, branch `interface`)
+## 0.7.0 (Released)
 
-- **Interface (prototype):** model bilevel problems with JuMP syntax
-  (`JuBiCModel`, `Upper`, `Follower`/`Lower`, `@linking`) and solve them with
-  `optimize!` using `GBC()` (default), `BlC()`, or `MibS()`. A structural
-  compatibility check (`check_compatibility`) returns a status instead of
-  failing inside a solver. Model parameters (`set_big_m`, `set_subsolver`) are
-  separated from solver parameters (keyword arguments of the solver objects).
-- **Custom follower subsolvers:** `SubSolverOracle` turns one function
-  answering `FollowerQuery`s into a full subsolver for GBC and BlC (user big-M).
-- **Statuses:** the solver-specific status strings are mapped to
-  MathOptInterface termination statuses, returned by `termination_status(model)`
-  (and `termination_status(stats)` for expert-API runs).
-- **Strong-duality reformulation:** `optimize!(model, StrongDuality())` (experimental, for followers with integral LP relaxations).
-- **BOBILib input and output:** `read_bobilib(mps, aux)` reads an MPS/AUX instance into a `JuBiCModel`; `write_bobilib(model, name)` writes one, with all followers aggregated into one lower level.
-- **Batch experiments:** `run_experiments(models, solvers; folder)` solves every
-  model with every solver, adds a CSV row after every run (with backups and
-  snapshots), and resumes interrupted experiments. The Core `solve_batch!` now
-  also writes its summary after every run.
+Version 0.7.0 is the current state of the code base.
+
+### Major changes
+
+- **Interface:** bilevel problems are modeled with JuMP syntax (`JuBiCModel`,
+  `Upper`, `Follower`/`Lower`, `@variable`, `@constraint`, `@objective`) and
+  solved with `optimize!` using `GBC()` (default), `BlC()`, `StrongDuality()`, or
+  `MibS()`.
+  - Linking is declared with `@linking`/`add_linking!`. General linking
+    constraints (`add_linking_constraint!`) are transformed exactly into the
+    basic form for GBC, BlC, and StrongDuality.
+  - Coupling constraints are declared with `@coupling`.
+  - A compatibility check (`check_compatibility`) reports issues and decisions
+    instead of failing inside a solver.
+  - Model parameters (`set_big_m`, `set_subsolver`, `set_bilevel_subsolver`)
+    are separated from solver parameters (keyword arguments of the solver
+    objects, or `solver_from_config` for configuration files).
+  - Results are reported in terms of the user's model (`objective_value`,
+    `value`, MathOptInterface termination statuses).
+  - Custom follower subsolvers answer `FollowerQuery`s with a
+    `FollowerResponse` (`SubSolverOracle`).
+  - BOBILib files are read and written (`read_bobilib`, `write_bobilib`).
+  - Batch experiments run with `run_experiments(models, solvers; folder)`, with
+    a CSV row after every run and resumption of interrupted batches.
+- **Networks:** the network design code is refactored around the Interface.
+  - One instance generator, `generate_network_instance(spec)`, with four
+    components: underlying network (bundled networks, TNTP files, layer
+    graphs), sign of the leader objective, routing problem of the followers,
+    and decision arcs with budget. Configurations with list-valued parameters
+    describe sets of instances.
+  - The bilevel model is built in Interface syntax in the arc formulation
+    (`build_hndp_model`) and the path formulation (`build_hndp_path_model`).
+    The A* search is available as a custom subsolver
+    (`hndp_astar_subsolver`, `subsolver = :astar`).
+  - Batch experiments use `run_experiments` (`run_hndp_experiments.jl`).
+  - Removed: the former generator families, the multimodal generators (still
+    available on the station location branch), the HNDP experiment runner with
+    its plotting and post-processing scripts, the Core HNDP builders replaced by
+    the Interface models, and the hybrid path models (planned as an Interface
+    feature).
+- **Documentation:** rewritten and organized by component: Interface, Core,
+  AddOn, Benchmark, Networks, and Tests, with runnable examples.
+
+### Smaller changes
+
+- **Strong-duality reformulation:** the former automated strong-duality
+  reformulation is refactored into the Interface solver `StrongDuality`, with
+  the products of leader and dual variables as indicator constraints or with
+  big-M values (`product = :big_m`).
+- **Models without followers** are solved as the leader MIP (warning
+  `:no_followers`).
+- **Integer variables with bounds in ``[0, 1]``** count as binary in linking
+  constraints.
 - **BlC with follower-specific resource sets:** followers linked to only some
-  resources are padded automatically, so BlC no longer requires every follower
-  to be linked to all resources.
+  resources are padded automatically.
 - **Linking only via `@linking`/`add_linking!`:** plain follower constraints
-  `y <= x` are no longer interpreted as linking; they are reported as issue
-  `:leader_variable_in_follower`.
+  `y <= x` are reported as issue `:leader_variable_in_follower` instead of
+  being interpreted as linking.
+- **Statuses:** solver-specific status strings are mapped to MathOptInterface
+  termination statuses, also for Core runs (`termination_status(stats)`).
+- **Core batch runs:** `solve_batch!` writes its summary after every run.
 - **Bug fix (BlCLag):** the cut cache stored only the cuts violated at the first
   visit of a master solution, so a later visit with different follower
   objective values could be accepted without a cut (wrong optimum). All cuts
   are now cached and re-checked.
-- **Tests:** the suite is grouped by block (`core`, `addon`, `interface`,
-  `benchmark`, `integration`, `networks`), groups can be selected, and
-  MibS-dependent tests are skipped when MibS is unavailable.
+- **Tests:** the suite is grouped by component (`core`, `parallel`, `addon`,
+  `interface`, `benchmark`, `networks`), groups and single files can be
+  selected, and tests that need MibS or a second thread are skipped with a
+  warning. Tests with several checks report the names of the failed checks.
 
-## 0.6.0 (Unreleased)
+## 0.6.0 
 
 Changes planned for version 0.6.0, relative to 0.5.0.
 

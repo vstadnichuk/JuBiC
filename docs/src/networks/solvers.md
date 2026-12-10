@@ -1,216 +1,112 @@
-# HNDP Solver Models
+# Models and Formulations
 
-HNDP model builders translate an `HNDPwC` application instance into one of the
-standard JuBiC `Instance` shapes. The solver is then called through the common
-entry point:
+There are two canonical binary formulations of the followers in
+[bilevel network design problems](motivation.md):
 
-```julia
-stats = solve_instance!(instance, params)
-```
+- the **arc formulation**, in which each follower decides for each arc whether
+  it is used in its route, and
+- the **path formulation**, in which a subset of the paths of each follower is
+  enumerated and the follower decides which path it selects.
 
-The main bridge is `examples/HNDP/hndp_model_generation.jl`.
-
-## Formulation overview and examples
-
-The [formulation and parameter reference](../generated/hndp/formulations.md)
-compares all eight runner-selectable formulations and the experimental automated
-strong-duality API. It includes builder/parameter pairings and a small runnable
-solve example. This reference is generated from the guide beside the HNDP code.
-
-## JuBiC Decomposition Solvers
-
-HNDP reuses JuBiC's native decomposition solvers without adding HNDP-specific
-solver drivers.
-
-- [`GBC`](../core/gbc.md) is built by `build_hndp_gbc_instance(...)`.
-- [`BlC`](../core/blc.md) is built by `build_hndp_blc_instance(...)`.
-- [`BlCLag`](../core/blc_lag.md) is built by `build_hndp_blclag_instance(...)`.
-- [`MiBS`](../addon/mibs.md) is built by `build_hndp_mibs_instance(...)`.
-
-## Strong-Duality Compact Model
-
-`build_hndp_sd_instance(...)` builds a compact MIP reformulation for HNDP
-instances without weight bounds.
-
-The follower shortest-path problem can be written as a linear network-flow
-problem. Because the network-flow relaxation is integral, the shortest-path
-choice can be represented through primal flow variables and dual variables. A
-strong-duality equation enforces that the selected follower flow is optimal for
-the user's cost objective.
-
-For each user, the compact model contains:
-
-- primal arc-flow variables for the user path,
-- dual variables for the follower shortest-path problem,
-- linking constraints that enforce `y^u_a <= x_a` on decision arcs,
-- dual-feasibility constraints,
-- and a strong-duality constraint equating primal and dual follower objective
-  values.
-
-The resulting model is a single-level MIP and is solved through JuBiC's
-[`MIPMaster`](../addon/mip.md).
-
-HNDP currently has two routes for strong-duality reformulations. The main
-benchmark route, `build_hndp_sd_instance(...)`, uses the HNDP-specific network
-structure directly and builds the arc-flow, dual, linking, and strong-duality
-constraints explicitly. This gives the HNDP code control over network-specific
-big-M values and optional indicator constraints.
-
-The experimental route, `build_hndp_sd_auto_instance(...)`, starts from a
-JuBiC-style decomposition model with JuMP follower subproblems and then calls
-JuBiC's generic `build_strong_duality_mip_instance(...)` helper. That helper
-copies the follower LP blocks, creates fresh primal and dual blocks, adds dual
-feasibility and strong-duality constraints, and returns an `MIPMaster`
-instance.
-
-Important options are:
-
-- `big_m_mode`: chooses how HNDP derives big-M values. Current values include
-  `HNDP_BIGM_FIXED_NETWORK_PATH`, `HNDP_BIGM_N_MINUS_ONE`, and
-  `HNDP_BIGM_FIXED_NETWORK_PATH_CURRENT_COST` (cost-aware cut callbacks).
-- `indicator_constraints`: optionally replaces parts of the big-M logic by
-  indicator constraints.
-- `bound_duals`: bounds dual variables using the derived big-M values.
-
-Typical construction:
-
-```julia
-solver = GurobiSolver()
-instance = build_hndp_sd_instance(
-    hndp,
-    solver;
-    big_m_mode = HNDP_BIGM_FIXED_NETWORK_PATH,
-    indicator_constraints = false,
-    bound_duals = true,
-)
-mkpath(output_folder)
-params = MIPparam(solver, false, output_folder, "lp", 600.0)
-stats = solve_instance!(instance, params)
-```
-
-## Path-Based Compact Model
-
-`build_hndp_path_instance(...)` first enumerates feasible paths for each user
-and then builds a compact path-selection MIP.
-
-For user `u`, let `P_u` be the enumerated feasible path set. The model uses path
-selection variables `z^u_p` and enforces
+In both formulations, the leader decides with ``x_a \in \{0, 1\}`` which
+decision arcs ``a \in A`` are open, pays the construction costs ``p_a``, and
+may be restricted by a budget ``B``:
 
 ```math
-\sum_{p \in P_u} z^u_p = 1 .
+\min_x \; \sum_{a \in A} p_a x_a + \sum_u R_u(x)
+\qquad \text{s.t.} \quad \sum_{a \in A} x_a \le B ,
 ```
 
-If path `p` uses decision arc `a`, the path can only be selected when `a` is
-available:
-
-```math
-z^u_p \le x_a .
-```
-
-The objective coefficient of a path is the sum of construction-independent
-operator-side contributions over the path. Construction cost remains attached
-to `x`.
-
-This route is also solved through JuBiC's [`MIPMaster`](../addon/mip.md).
-The main modeling challenge is that the path formulation is only valid if the
-path set ``P_u`` contains all feasible paths that a user may choose. Therefore,
-the HNDP builder first has to enumerate complete feasible path sets before the
-MIP can be solved. This can dominate runtime on larger or less constrained
-instances.
-
-The basic enumeration variant searches feasible simple paths for each user
-until the enumeration deadline is reached. The stronger variant enables
-decision-arc dominance. During enumeration, labels that cannot improve cost,
-weight feasibility, or decision-arc usage relative to another label are pruned.
-This can improve enumeration time and reduce the size of the enumerated path
-set.
-
-Current builder options include:
-
-- `enumeration_time_limit`: wall-clock budget for path-bound computation and
-  path enumeration.
-- `parallelize`: enumerates users in parallel during precomputation.
-- `fixed_path_bound_method`: `:labeling` or `:mip` for the fixed-network bound.
-- `use_decision_arc_dominance`: enables the HNDP dominance rule that prunes path
-  labels with no better cost/weight behavior and no better decision-arc usage.
-
-Typical construction:
+where ``R_u(x)`` is the leader cost (for example the risk) of the route chosen
+by follower ``u``. Both formulations are built in
+[Interface](../interface/getting_started.md) syntax and can be solved with every
+JuBiC solver:
 
 ```julia
-instance, enum_runtime, path_counts = build_hndp_path_instance(
-    hndp,
-    solver;
-    enumeration_time_limit = 300.0,
-    parallelize = true,
-    use_decision_arc_dominance = true,
-)
+include("examples/HNDP/hndp_path_model.jl")      # also loads the generator code
+
+net = generate_network_instance(Dict("topology" => "sioux_falls", "decision_arcs" => 15, "nusers" => 2))
+model = build_hndp_model(net.instance)                   # arc formulation
+model, info = build_hndp_path_model(net.instance)        # path formulation
+optimize!(model, StrongDuality(product = :big_m))
 ```
 
-The path builder returns `(instance, enum_runtime, path_counts)`. Both hybrid
-builders return five values, additionally including fallback-user lists. A pure
-path model is usable only after complete enumeration; its parallel variant
-returns an empty model on timeout by convention. Use a hybrid route when users
-need a fallback. Strong-duality fallback requires users without weight bounds.
+## Arc formulation
 
-The remaining solve time is usually reduced by `enum_runtime` in benchmark
-runs, so the configured total runtime still applies to the whole instance.
+Follower ``u`` with origin ``o_u`` and destination ``d_u`` decides with
+``y^u_a \in \{0, 1\}`` whether it uses arc ``a \in E``:
 
-## Hybrid Path Models
+```math
+\begin{aligned}
+\min_{y^u}\quad & \sum_{a \in E} c^u_a y^u_a \\
+\text{s.t.}\quad
+& \sum_{(v,w) \in E} y^u_{vw} - \sum_{(w,v) \in E} y^u_{wv} =
+  \begin{cases} 1 & v = o_u \\ -1 & v = d_u \\ 0 & \text{otherwise} \end{cases}
+  \qquad v \in V, \\
+& y^u_a \le x_a \qquad a \in A, \\
+& \sum_{a \in E} w^u_a y^u_a \le W_u \qquad \text{(constrained shortest path only)}, \\
+& y^u_a \in \{0, 1\} \qquad a \in E ,
+\end{aligned}
+```
 
-The hybrid builders combine path enumeration with fallback formulations.
+and its leader cost is ``R_u(x) = \sum_{a \in E} r^u_a y^u_a``.
 
-`build_hndp_hybrid_instance(...)` uses:
+`build_hndp_model(hndp; ...)` (`examples/HNDP/hndp_interface.jl`) builds this
+formulation, with one follower `"User1"`, `"User2"`, ... per follower. Keywords:
 
-- path variables for users whose path sets were enumerated before the deadline,
-- strong-duality fallback for users that timed out.
+- `availability_budget`: an additional budget on the number of open decision
+  arcs; the budget of the instance is always included.
+- `big_m_mode`: rule for the big-M values of the linking constraints
+  (`hndp_big_m`), default: the cost of the cheapest path without decision arcs.
+  `BlC(big_m = :user)` uses them in its cuts and
+  `StrongDuality(product = :big_m)` as bounds on the duals.
+- `strong_duality = true`: the model is meant for `StrongDuality`; throws an
+  error for instances with weight bounds, since the LP relaxation of the
+  constrained shortest path problem is not integral.
+- `subsolver = :astar`: GBC and BlC solve the follower problems with the
+  [A* routing subsolver](astar_tutorial.md) (nonnegative arc costs only).
 
-`build_hndp_hybrid_blc_instance(...)` uses:
+## Path formulation
 
-- path variables inside the HPR for enumerated users,
-- `BlC` subproblems for fallback users.
+Let ``\bar c_u`` be the cost of the cheapest ``o_u``-``d_u`` path of follower
+``u`` that uses no decision arc. Only paths that are not more expensive can be
+chosen by the follower, so the candidate set is
 
-Both variants support:
+```math
+P_u = \{\, p : p \text{ is an } o_u\text{-}d_u \text{ path},\; c_p \le \bar c_u,\;
+      w_p \le W_u \,\},
+```
 
-- `enumeration_time_limit`,
-- `use_decision_arc_dominance`,
-- `fallback_if_paths_exceed_flow_vars`.
+with ``c_p = \sum_{a \in p} c^u_a``, ``r_p = \sum_{a \in p} r^u_a``, and
+``w_p = \sum_{a \in p} w^u_a``. Follower ``u`` decides with
+``\lambda_p \in \{0, 1\}`` which path it selects:
 
-The last option triggers fallback even after successful enumeration if the
-number of enumerated paths is larger than the number of arc-flow variables in
-the fallback formulation. The benchmark metadata records these fallbacks
-separately from enumeration timeouts.
+```math
+\begin{aligned}
+\min_{\lambda}\quad & \sum_{p \in P_u} c_p \lambda_p \\
+\text{s.t.}\quad
+& \sum_{p \in P_u} \lambda_p = 1, \\
+& \lambda_p \le x_a \qquad p \in P_u,\ a \in p \cap A, \\
+& \lambda_p \in \{0, 1\} \qquad p \in P_u ,
+\end{aligned}
+```
 
-## Subproblem Methods in Arc-Based Models
+and its leader cost is ``R_u(x) = \sum_{p \in P_u} r_p \lambda_p``. The weight
+bound is part of the enumeration, so the LP relaxation of the follower problem
+is integral for both routing problems.
 
-The decomposition methods rely on separation loops. In these loops, JuBiC needs
-to compute optimal follower solutions for the current first-level solution. The
-following subproblem methods provide these follower solves for HNDP.
+`build_hndp_path_model(hndp; ...)` (`examples/HNDP/hndp_path_model.jl`)
+enumerates ``P_u`` and builds this formulation. It returns `(model, info)`, where
+`info` contains the enumeration time, the number of paths per follower, and
+whether the enumeration was complete. Keywords:
 
-`HNDP_SUBPROBLEM_MIP` uses [`SubSolverJuMP`](../core/subsolver_jump.md).
-The user routing problem is modeled as a JuMP MIP or LP with arc-flow variables,
-flow-conservation constraints, decision-arc linking constraints, and optional
-weight constraints. This is the most direct formulation and is useful as a
-generic baseline because the oracle is solved by the selected MIP solver.
+- `enumeration_time_limit`: time limit of the enumeration in seconds
+  (default 300); if it is exceeded, no model is built (`model === nothing`).
+- `use_decision_arc_dominance`: prunes a partial path if another one is not
+  worse in cost and weight and uses no more decision arcs (default `true`).
 
-`HNDP_SUBPROBLEM_ASTAR` uses [`AStarSolver`](../core/astar.md). The
-user routing problem is solved by a custom labeling / A* routine instead of by a
-JuMP model. For HNDP, labels represent partial paths, resources track path
-weight, and the objective can switch between follower cost, operator
-contribution, and connector-based reduced costs. This route is useful when the
-shortest-path structure should be exploited directly.
-
-`HNDP_SUBPROBLEM_BLC_JUMP` uses
-[`SubSolverBlCJuMP`](../core/subsolver_blc_jump.md). This oracle solves
-a bilevel subproblem inside the decomposition routine. It is needed when the
-separation routine changes the upper-level objective of the subproblem but must
-still enforce optimality with respect to the original follower routing
-objective.
-
-`HNDP_SUBPROBLEM_MIBS` uses
-[`SubSolverMiBS`](../addon/subsolver_mibs.md). It plays the same role as
-the bilevel JuMP oracle above, but delegates the internal bilevel follower solve
-to MiBS.
-
-The model configuration file selects these routes through fields such as
-`model_type`, `subproblem_method`, `big_m_mode`, `parallelize`, and
-`use_decision_arc_dominance`.
+The big-M values are ``\max_p c_p - \hat c`` in the cuts of BlC, with the
+current cost ``\hat c``, and ``\max_p c_p - \min_p c_p + 1`` as dual bounds of
+`StrongDuality(product = :big_m)`. If no candidate path of a follower contains a
+decision arc, the follower is removed in preprocessing and the leader cost of
+its path is added to the leader objective as a constant.

@@ -33,8 +33,9 @@ access to its own variables and constraints.
 JuBiC currently supports **linear constraints** (`<=`, `>=`, `==`, intervals)
 and variable bounds and integrality.
 
-Constraints connecting the leader and a follower are explained in
-[Linking](linking.md).
+Follower constraints containing leader variables are explained in
+[Linking](linking.md), leader constraints containing follower variables in
+[Coupling Constraints](coupling.md).
 
 ## Objectives
 

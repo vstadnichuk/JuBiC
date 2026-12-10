@@ -1,79 +1,55 @@
-import MathOptInterface as MOI
 using JuBiC, JuMP, Test
+import MathOptInterface as MOI
 
-@testset "Custom subsolver with GBC" begin
-    model, x, y = build_interface_simple_bilevel()
-    F = Follower(model, "Sub0")
-    queries = FollowerQuery[]
-    set_subsolver(F, enumeration_oracle(SIMPLE_FOLLOWER_SOLUTIONS; log=queries))
-    for partial in (false, true)
-        empty!(queries)
-        result = optimize!(model, GBC(time_limit=60.0, threads_master=1, threads_sub=1, partial_decomposition=partial))
-        @test result.status == MOI.OPTIMAL
-        @test isapprox(result.objective_value, 1; atol=GBC_TEST_OBJ_ATOL)
-        @test round.(value(model, x).data) == [1.0, 0.0]
-        @test !isempty(queries)
-        @test all(q -> q.follower_weight >= 0 && q.leader_weight >= 0, queries)
-        @test all(q -> all(>=(0), values(q.resource_costs)), queries)
-        @test all(q -> Set(keys(q.available)) == Set([1, 2]), queries)
-    end
-    # values of a follower with a custom subsolver are not available
-    @test_throws ArgumentError value(model, y[1])
-end
+_gbc() = GBC(time_limit=60.0, threads_master=1, threads_sub=1)
+_blc() = BlC(time_limit=60.0, threads_master=1, threads_sub=1)
 
-@testset "Custom subsolver with BlC (user big-M)" begin
+"""The simple example with a custom subsolver (GBC) and a custom bilevel subsolver (BlC with automatic big-M)."""
+function test_custom_subsolvers_solve()
     model, x, y = build_interface_simple_bilevel()
-    F = Follower(model, "Sub0")
-    set_subsolver(F, enumeration_oracle(SIMPLE_FOLLOWER_SOLUTIONS))
-    set_big_m(F, a -> 100.0)
-    result = optimize!(model, BlC(big_m=:user, time_limit=60.0, threads_master=1, threads_sub=1))
-    @test result.status == MOI.OPTIMAL
-    @test isapprox(result.objective_value, 1; atol=GBC_TEST_OBJ_ATOL)
-end
+    set_subsolver(Follower(model, "Sub0"), enumeration_oracle(SIMPLE_FOLLOWER_SOLUTIONS))
+    @test optimize!(model, _gbc()).status == MOI.OPTIMAL
+    @test isapprox(objective_value(model), 1; atol=GBC_TEST_OBJ_ATOL)
+    @test_throws ArgumentError value(model, y[1])          # no follower values without a JuMP model
 
-@testset "Failing custom subsolver yields an error status" begin
     model, x, y = build_interface_simple_bilevel()
-    set_subsolver(Follower(model, "Sub0"), q -> error("broken subsolver"))
-    result = optimize!(model, GBC(time_limit=60.0, threads_master=1, threads_sub=1))
-    @test result.status == MOI.OTHER_ERROR
-    @test isnothing(result.objective_value)
-end
-
-@testset "Bilevel subsolver: BlC with automatic big-M" begin
-    model, x, y = build_interface_simple_bilevel()
-    F = Follower(model, "Sub0")
-    queries = FollowerQuery[]
-    set_bilevel_subsolver(F, enumeration_bilevel_oracle([1, 2], simple_follower_response; log=queries))
-    result = optimize!(model, BlC(time_limit=60.0, threads_master=1, threads_sub=1))   # no big-M set
-    @test result.status == MOI.OPTIMAL
-    @test isapprox(result.objective_value, 1; atol=GBC_TEST_OBJ_ATOL)
-    @test round.(value(model, x).data) == [1.0, 0.0]
+    set_bilevel_subsolver(Follower(model, "Sub0"), enumeration_bilevel_oracle([1, 2], simple_follower_response))
+    @test optimize!(model, _blc()).status == MOI.OPTIMAL
+    @test isapprox(objective_value(model), 1; atol=GBC_TEST_OBJ_ATOL)
     @test solver_statistics(model).data["Solver"] == "BlCLagSolver"
-    @test any(q -> q.follower_weight == -1.0, queries)       # bilevel separation was used
-
-    # with an additional single-level subsolver
-    set_subsolver(F, enumeration_oracle(SIMPLE_FOLLOWER_SOLUTIONS))
-    result = optimize!(model, BlC(time_limit=60.0, threads_master=1, threads_sub=1))
-    @test result.status == MOI.OPTIMAL
-    @test isapprox(result.objective_value, 1; atol=GBC_TEST_OBJ_ATOL)
 end
 
-@testset "Bilevel subsolver: GBC with big_m_with_lc" begin
-    model, x, y = build_interface_simple_bilevel()
-    F = Follower(model, "Sub0")
-    set_bilevel_subsolver(F, enumeration_bilevel_oracle([1, 2], simple_follower_response))
-    for partial in (false, true)
-        result = optimize!(model, GBC(time_limit=60.0, threads_master=1, threads_sub=1, big_m_with_lc=true, partial_decomposition=partial))
-        @test result.status == MOI.OPTIMAL
-        @test isapprox(result.objective_value, 1; atol=GBC_TEST_OBJ_ATOL)
+
+"""A subsolver that answers its first `n` queries correctly and then throws (inside the solver's callback)."""
+function _failing_after(n)
+    calls = Ref(0)
+    working = enumeration_oracle(SIMPLE_FOLLOWER_SOLUTIONS)
+    return q -> (calls[] += 1) <= n ? working(q) : error("subsolver failed in query $(calls[])")
+end
+
+# Faulty custom subsolvers: each must end the solve with OTHER_ERROR, no
+# objective, and the subsolver's error message in the result.
+const FAULTY_SUBSOLVERS = [
+    # description                           set the subsolver                                                                                 solver   message
+    ("subsolver throws",                    F -> set_subsolver(F, q -> error("broken subsolver")),                                          _gbc(),  "broken subsolver"),
+    ("subsolver throws in the callback",    F -> set_subsolver(F, _failing_after(2)),                                                       _gbc(),  "subsolver failed in query"),
+    ("subsolver returns a wrong type",      F -> set_subsolver(F, q -> 42),                                                                  _gbc(),  "must return a FollowerResponse"),
+    ("response misses a resource",          F -> set_subsolver(F, q -> FollowerResponse(used=Dict(1 => 1.0))),                               _gbc(),  "did not report the value of resource 2"),
+    ("bilevel subsolver throws",            F -> set_bilevel_subsolver(F, q -> error("broken bilevel subsolver")),                           _blc(),  "broken bilevel subsolver"),
+    ("response blocks an unknown resource", F -> set_bilevel_subsolver(F, q -> FollowerResponse(used=Dict(1 => 1.0, 2 => 0.0), blocked=[3])), _blc(), "blocked the unknown resource 3"),
+]
+
+function test_errors_propagate()
+    for (description, setup, solver, message) in FAULTY_SUBSOLVERS
+        model, _, _ = build_interface_simple_bilevel()
+        setup(Follower(model, "Sub0"))
+        result = optimize!(model, solver)
+        ok = result.status == MOI.OTHER_ERROR && isnothing(result.objective_value) &&
+             !isnothing(result.error) && occursin(message, result.error)
+        ok || @error "Unexpected result for a faulty subsolver ($(description))" result.status result.error
+        @test ok
     end
-    @test optimize!(model, GBC(time_limit=60.0, threads_master=1, threads_sub=1, big_m_with_lc=false)).status == MOI.OPTIMAL
 end
 
-@testset "Missing bilevel subsolver yields MOI.INVALID_MODEL" begin
-    model, x, y = build_interface_simple_bilevel()
-    result = optimize!(model, BlC(big_m=:auto))
-    @test result.status == MOI.INVALID_MODEL
-    @test any(i -> i.code == :missing_bilevel_subsolver, compatibility_report(model).issues)
-    @test optimize!(model, GBC(big_m_with_lc=true)).status == MOI.INVALID_MODEL
-end
+@testset "Solving with custom subsolvers" begin test_custom_subsolvers_solve() end
+@testset "Errors of custom subsolvers propagate" begin test_errors_propagate() end

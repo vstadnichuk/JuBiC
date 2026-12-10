@@ -241,6 +241,7 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
             #showerror(stdout, e, catch_backtrace())
             param.stats.data["GBCStatus"] = "Terminate"
             param.stats.data["Opt_status_override"] = "Terminate"
+            record_solver_error!(param.stats, e)
             #rethrow(e)  
         end
 

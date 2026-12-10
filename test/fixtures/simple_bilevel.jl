@@ -50,142 +50,24 @@ function generate_gbc_simple_bilevel_instance()
 end
 
 """
-    generate_blc_simple_bilevel_instance()
+    test_gbc_two_follower(; parallel_subsolvers = 1)
 
-Generate the corresponding high-point-relaxation instance for the classical BlC
-solver on the same simple bilevel problem as
-`generate_gbc_simple_bilevel_instance`.
-
-The master is the high-point relaxation, i.e., it contains copies of the
-second-level variables and constraints, and the subproblem is the follower model
-used for cut generation. The instance has one subproblem and uses a constant big
-M value of 100 in the tests.
-"""
-function generate_blc_simple_bilevel_instance()
-    A = [1, 2]
-    nsub = "Sub0"
-
-    hpr = Model(optimizer)
-    @variable(hpr, x[A], Bin)
-    @variable(hpr, yh[A], Bin)
-    @constraint(hpr, hpr_link_1, yh[1] <= x[1])
-    @constraint(hpr, hpr_link_2, yh[2] <= x[2])
-    @constraint(hpr, hpr_fix, yh[1] == 1)
-    @objective(hpr, Min, x[1] - x[2] + 10 * yh[2])
-    xdict = Dict(a => x[a] for a in A)
-    sub_obj_hpr = @expression(hpr, -sum(yh[A]))
-    master = BlCMaster(
-        hpr,
-        A,
-        xdict,
-        (a, sub_name) -> 100.0,
-        [nsub],
-        Dict(nsub => sub_obj_hpr),
-    )
-
-    sub = Model(optimizer)
-    @variable(sub, y[1:2], Bin)
-    @constraint(sub, cB, y[1] == 1)
-    sub_obj = @expression(sub, -sum(y[A]))
-    @objective(sub, Min, sub_obj)
-    master_sub_obj = 10 * y[2]
-    subS = SubSolverJuMP(
-        nsub,
-        sub,
-        A,
-        y,
-        master_sub_obj,
-        sub_obj,
-        timelimit -> (false, 0),
-    )
-
-    set_silent(sub)
-    return Instance(master, [subS])
-end
-
-"""
-    generate_blclag_simple_bilevel_instance()
-
-Generate the corresponding high-point-relaxation instance for the BlCLag solver
-on the same simple bilevel problem as
-`generate_gbc_simple_bilevel_instance`.
-
-As for the classical BlC formulation, the master is the HPR with copied
-second-level variables and constraints. In contrast to `BlCMaster`, no big-M
-callback is required because the BlCLag solver generates the Benders-like cuts
-automatically from the Lagrangian dual.
-"""
-function generate_blclag_simple_bilevel_instance()
-    A = [1, 2]
-    nsub = "Sub0"
-
-    hpr = Model(optimizer)
-    @variable(hpr, x[A], Bin)
-    @variable(hpr, yh[A], Bin)
-    @constraint(hpr, hpr_link_1, yh[1] <= x[1])
-    @constraint(hpr, hpr_link_2, yh[2] <= x[2])
-    @constraint(hpr, hpr_fix, yh[1] == 1)
-    @objective(hpr, Min, x[1] - x[2] + 10 * yh[2])
-    xdict = Dict(a => x[a] for a in A)
-    sub_obj_hpr = @expression(hpr, -sum(yh[A]))
-    master = BlCLagMaster(
-        hpr,
-        A,
-        xdict,
-        [nsub],
-        Dict(nsub => sub_obj_hpr),
-    )
-
-    sub = BilevelModel()
-    @variable(Upper(sub), x[A], Bin)
-    @variable(Lower(sub), y[A], Bin)
-    @constraint(Lower(sub), c_link[a in A], y[a] <= x[a])
-    @constraint(Lower(sub), cB, y[1] == 1)
-    sub_obj = @expression(sub, -sum(y[A]))
-    master_sub_obj = @expression(sub, 10 * y[2])
-    @objective(Upper(sub), Min, sub_obj)
-    @objective(Lower(sub), Min, sub_obj)
-    subS = SubSolverMiBS(
-        nsub,
-        sub,
-        A,
-        x,
-        y,
-        master_sub_obj,
-        sub_obj,
-    )
-    return Instance(master, [subS])
-end
-
-"""
-    two_follower_test()
-
-A simple tests for generating optimality cuts for a bilevel problem with 2 independent followern.
-    
-# Description
+Solve a bilevel problem with two independent followers with GBC and test the
+optimum (objective 0). Returns the `RunStats`.
 
 The upper-level problem is:
 
     min -x1 + y1 + y2
-    s.t.
-        x1 in {0,1}
+    s.t. x1 in {0,1}
 
-The lower-level has 2 followers. The first is:
+Follower i (i = 1, 2) is:
 
-    min -y1
-    s.t.
-        y1 <= x1
-        y1 in {0,1}
-The second is:
+    min -yi
+    s.t. yi <= x1, yi in {0,1}
 
-    min -y2
-    s.t.
-        y2 <= 3x1
-        y2 in {0,1}
-
-The optimal solution is x1=0. 
+Opening x1 gains the leader 1 but costs 2, so the optimum is x1 = 0.
 """
-function test_gbc_two_follower(; parallel_subsolvers=1)
+function test_gbc_two_follower(; parallel_subsolvers=1, integer_obj=false)
     # common ressources
     A = [1]
 
@@ -259,7 +141,7 @@ function test_gbc_two_follower(; parallel_subsolvers=1)
         true,
         1e9,
         0,
-        false;
+        integer_obj;
         parallel_subsolvers=parallel_subsolvers,
     )
     parameter.stats.data["enable_output_logs"] = true
@@ -443,4 +325,162 @@ function simple_follower_response(allowed)
         return (used=Dict(1 => 1.0, 2 => 1.0), c=-2.0, r=10.0)
     end
     return (used=Dict(1 => 1.0, 2 => 0.0), c=-1.0, r=0.0)
+end
+
+"""
+    interface_model_variant(name) -> JuBiCModel
+
+Interface models used by the compatibility and mapping tests. All but the
+structurally broken ones are the simple bilevel example (follower "Sub0") or
+the facility example with additional model parameters:
+
+- `"simple"`, `"big_m"` (big-M 100), `"subsolver"` (custom subsolver),
+  `"subsolver_big_m"`, `"bilevel_subsolver"` (custom bilevel subsolver);
+- `"two_followers"`, `"one_of_two_bilevel"` (only follower 1 has a bilevel subsolver);
+- `"partial_resources"`: facility example, customer 2 linked to facilities 2 and 3 only, big-M 10;
+- `"coupled"`: leader constraint with a follower variable;
+- `"plain_linking"`: `y <= x` written as a plain follower constraint;
+- `"follower_issues"`: leader variables in a follower constraint and objective, two followers in one constraint;
+- `"broken_structure"`: unlinked follower, continuous linking variable, quadratic constraint, missing follower objectives;
+- `"empty"`.
+"""
+function interface_model_variant(name::String)
+    simple() = first(build_interface_simple_bilevel())
+    sub0(model) = Follower(model, "Sub0")
+    if name == "simple"
+        return simple()
+    elseif name == "big_m"
+        model = simple(); set_big_m(sub0(model), a -> 100.0); return model
+    elseif name == "subsolver"
+        model = simple(); set_subsolver(sub0(model), enumeration_oracle(SIMPLE_FOLLOWER_SOLUTIONS)); return model
+    elseif name == "subsolver_big_m"
+        model = interface_model_variant("subsolver"); set_big_m(sub0(model), a -> 100.0); return model
+    elseif name == "bilevel_subsolver"
+        model = simple()
+        set_bilevel_subsolver(sub0(model), enumeration_bilevel_oracle([1, 2], simple_follower_response))
+        return model
+    elseif name == "two_followers"
+        return first(build_interface_two_follower())
+    elseif name == "one_of_two_bilevel"
+        model = first(build_interface_two_follower())
+        set_bilevel_subsolver(Follower(model, "SubTwo1"), q -> infeasible_response())
+        return model
+    elseif name == "partial_resources"
+        model = first(build_interface_facility_example(customer2_facilities=2:3))
+        set_big_m(model, (a, follower) -> 10.0)
+        return model
+    elseif name == "coupled"
+        model, x, y = build_interface_simple_bilevel()
+        @constraint(Upper(model), x[1] + y[2] <= 1)
+        return model
+    elseif name == "plain_linking"
+        model = JuBiCModel()
+        @variable(Upper(model), x[1:2], Bin)
+        F = Lower(model)
+        @variable(F, y[1:2], Bin)
+        @constraint(F, [a in 1:2], y[a] <= x[a])
+        @objective(F, Min, -y[1] - y[2])
+        @objective(Upper(model), Min, x[1] - x[2] + 10 * y[2])
+        return model
+    elseif name == "follower_issues"
+        model = JuBiCModel()
+        @variable(Upper(model), x[1:2], Bin)
+        F, G = Follower(model, "u1"), Follower(model, "u2")
+        @variable(F, y[1:2], Bin)
+        @variable(G, z[1:2], Bin)
+        @linking(F, [a in 1:2], y[a] <= x[a])
+        @linking(G, [a in 1:2], z[a] <= x[a])
+        @constraint(F, y[1] + x[2] <= 1)        # leader variable in a follower constraint
+        @constraint(F, y[1] + z[1] <= 1)        # two followers in one constraint
+        @objective(F, Min, y[1] + x[1])         # leader variable in the follower objective
+        @objective(G, Min, -sum(z))
+        @objective(Upper(model), Min, x[1])
+        return model
+    elseif name == "broken_structure"
+        model = JuBiCModel()
+        @variable(Upper(model), x, Bin)
+        @variable(Follower(model, "unlinked"), y, Bin)
+        G = Follower(model, "continuous")
+        @variable(G, 0 <= z <= 1)
+        add_linking!(G, [1], Dict(1 => z), Dict(1 => x))
+        H = Follower(model, "quadratic")
+        @variable(H, v[1:2], Bin)
+        @constraint(H, v[1] * v[2] <= 1)
+        add_linking!(H, [2], Dict(2 => v[1]), Dict(2 => x))
+        @objective(Upper(model), Min, x)
+        return model
+    elseif name == "general_linking"
+        return first(build_interface_general_linking(:scaled))
+    elseif name == "integer_linking"
+        return first(build_interface_integer_linking())
+    elseif name == "general_linking_subsolver"
+        model = first(build_interface_general_linking(:scaled))
+        set_subsolver(sub0(model), enumeration_oracle(SIMPLE_FOLLOWER_SOLUTIONS))
+        return model
+    elseif name == "empty"
+        return JuBiCModel()
+    end
+    error("unknown model variant $(name)")
+end
+
+"""
+    build_interface_general_linking(kind)
+
+The simple bilevel example with general linking constraints. Returns `(model, x, y)`.
+
+- `:scaled`: `2y[a] <= 3x[a]`, equivalent to `y[a] <= x[a]`; optimum 1 at x = (1, 0), y = (1, 0).
+- `:aggregated`: `y1 + y2 <= x1 + x2` (transformed with follower copies of x); the
+  follower may now use y1 with x = (0, 1), so the optimum is -1 at x = (0, 1), y = (1, 0).
+"""
+function build_interface_general_linking(kind::Symbol)
+    model = JuBiCModel()
+    @variable(Upper(model), x[1:2], Bin)
+    F = Follower(model, "Sub0")
+    @variable(F, y[1:2], Bin)
+    @constraint(F, y[1] == 1)
+    @objective(F, Min, -y[1] - y[2])
+    if kind == :scaled
+        @linking(F, [a in 1:2], 2y[a] <= 3x[a])
+    else
+        @linking(F, [k in [:sum]], y[1] + y[2] <= x[1] + x[2])
+    end
+    @objective(Upper(model), Min, x[1] - x[2] + 10 * y[2])
+    return model, x, y
+end
+"""
+    build_interface_integer_linking()
+
+A bilevel model with integer linking, solvable by MibS only. Returns `(model, x, z)`.
+
+The leader chooses x in {0, 1, 2}, the follower maximizes its integer z subject to
+z <= x and 2w <= x + 1 (w binary, general linking); the leader minimizes x - 2z + w.
+The follower answers z = x, w = 1 if x >= 1 (objectives 0, 0, -1 for x = 0, 1, 2),
+so the optimum is -1 at x = 2.
+"""
+function build_interface_integer_linking()
+    model = JuBiCModel()
+    @variable(Upper(model), 0 <= x <= 2, Int)
+    F = Follower(model, "Sub0")
+    @variable(F, 0 <= z <= 2, Int)
+    @variable(F, w, Bin)
+    @objective(F, Min, -z - w)
+    @linking(F, [a in [:z]], z <= x)
+    @linking(F, [a in [:w]], 2w <= x + 1)
+    @objective(Upper(model), Min, x - 2z + w)
+    return model, x, z
+end
+"""
+    build_interface_coupling_example()
+
+The facility example with the coupling constraint `y1[2] + y2[3] <= 1 + x[1]`:
+unless facility 1 is open, customer 1 may not use facility 2 while customer 2
+uses facility 3. The original optimum x = (0, 1, 1) violates it, so the optimum
+opens facilities 1 and 2 (objective 8), with y1 = (1, 0, 0) and y2 = (0, 1, 0).
+Moving the constraint into the followers would give a different problem.
+Returns `(model, x, y1, y2, F1, F2)`.
+"""
+function build_interface_coupling_example()
+    model, x, y1, y2, F1, F2 = build_interface_facility_example()
+    @coupling(model, y1[2] + y2[3] <= 1 + x[1])
+    return model, x, y1, y2, F1, F2
 end

@@ -40,18 +40,12 @@ objective_value(model)                           # 1.0
 value(model, variable_by_name(model, "X1"))      # look up variables by their name in the files
 ```
 
-BOBILib instances do not have to follow JuBiC's structure, where the follower
-depends on the leader only through binary linking constraints. `read_bobilib`
-converts a leader variable ``x`` in follower constraints as follows. For
-binary ``x`` and ``y``, ``y \le C x`` with ``C \ge 1`` is equivalent to
-``y \le x``, so the constant ``C`` can be dropped (likewise for ``1 - x``).
-
-| Follower constraints with ``x`` | Conversion |
-|---|---|
-| ``y \le C x`` with ``C \ge 1`` and ``y`` binary | The linking ``y \le x`` |
-| ``y \le C (1 - x)`` with ``C \ge 1`` and ``y`` binary | The linking ``y \le \bar x`` with a new leader variable ``\bar x = 1 - x`` (named `x_compl`) |
-| Anything else, ``x`` binary | A follower copy `x_copy` of ``x``, which replaces ``x`` in the follower constraints and is fixed to ``x`` by two linking constraints |
-| Anything else, ``x`` not binary | Not supported (error) |
+Follower rows that contain leader variables become
+[general linking constraints](linking.md#General-linking-constraints), stored
+as written with the row name as resource key. Which solvers accept them is
+listed in their requirements on the [Solvers](solvers.md) page. Follower rows
+with only leader variables become leader constraints, and leader rows with
+follower variables become [coupling constraints](coupling.md).
 
 ## Writing BOBILib
 

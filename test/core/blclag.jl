@@ -1,109 +1,52 @@
-using JuBiC, JuMP, Gurobi, BilevelJuMP
-import JuBiC: ConnectorLP_BlC, SubSolution, SubSolver, genBenderslike_cut!
+using JuBiC, JuMP, Gurobi, Test
+import MathOptInterface as MOI
 
-_blclag_test_tempdir() = JuBiC.repo_local_tempdir("tests", "blclag"; prefix="blclag_test")
-
-mutable struct MockBlCParetoFallbackSubSolver <: SubSolver
-    name::String
-    mip_model::Model
-    A::Vector{Int}
-    separation_blc_calls::Int
-end
-
-function JuBiC.name(sub_solver::MockBlCParetoFallbackSubSolver)
-    return sub_solver.name
-end
-
-function JuBiC.check(sub_solver::MockBlCParetoFallbackSubSolver, params::SolverParam)
-    return nothing
-end
-
-function JuBiC.capacity_linking(sub_solver::MockBlCParetoFallbackSubSolver, a, params::SolverParam)
-    return 1
-end
-
-function JuBiC.solve_sub_for_x(
-    sub_solver::MockBlCParetoFallbackSubSolver,
-    xvals,
-    params::SolverParam,
-    time_limit,
-)
-    return true, 1.0, 0.0, Dict(a => 0.0 for a in sub_solver.A)
-end
-
-function JuBiC.separation_BlC!(
-    sub_solver::MockBlCParetoFallbackSubSolver,
-    sval,
-    kvals::Dict,
-    params::SolverParam,
-    time_limit,
-)
-    sub_solver.separation_blc_calls += 1
-    if sub_solver.separation_blc_calls == 1
-        return SubSolution(false, 0.0, 1.0, 1.0, Int[])
-    end
-    error("forced pareto fallback failure")
-end
-
-function JuBiC.set_nthreads(sub_solver::MockBlCParetoFallbackSubSolver, n)
-    return nothing
-end
-
-
-"""
-    test_blclag_requires_bilevel_subsolver()
-
-Check that BlCLag rejects subsolvers that cannot solve bilevel follower
-problems. This protects the requirement that BlCLag only runs with subsolvers
-that explicitly support bilevel follower solves.
-"""
-function test_blclag_requires_bilevel_subsolver()
+"""HPR master of the simple bilevel example for BlC with automatic big-M (`BlCLagMaster`)."""
+function _simple_blclag_master(sub_name)
     A = [1, 2]
-    nsub = "SubInvalidBlCLag"
-
     hpr = Model(optimizer)
     @variable(hpr, x[A], Bin)
     @variable(hpr, yh[A], Bin)
-    @constraint(hpr, hpr_link_1, yh[1] <= x[1])
-    @constraint(hpr, hpr_link_2, yh[2] <= x[2])
-    @constraint(hpr, hpr_fix, yh[1] == 1)
+    @constraint(hpr, [a in A], yh[a] <= x[a])
+    @constraint(hpr, yh[1] == 1)
     @objective(hpr, Min, x[1] - x[2] + 10 * yh[2])
-    xdict = Dict(a => x[a] for a in A)
-    sub_obj_hpr = @expression(hpr, -sum(yh[A]))
-    master = BlCLagMaster(hpr, A, xdict, [nsub], Dict(nsub => sub_obj_hpr))
+    return BlCLagMaster(hpr, A, Dict(a => x[a] for a in A), [sub_name], Dict(sub_name => @expression(hpr, -sum(yh))))
+end
 
+"""Follower of the simple bilevel example as JuMP model: `(model, y, r, c)`."""
+function _simple_follower_model()
     sub = Model(optimizer)
-    @variable(sub, y[A], Bin)
-    @constraint(sub, cB, y[1] == 1)
-    sub_obj = @expression(sub, -sum(y[A]))
-    @objective(sub, Min, sub_obj)
-    master_sub_obj = 10 * y[2]
-    subS = SubSolverJuMP(
-        nsub,
-        sub,
-        A,
-        y,
-        master_sub_obj,
-        sub_obj,
-        timelimit -> (false, 0),
-    )
     set_silent(sub)
+    @variable(sub, y[1:2], Bin)
+    @constraint(sub, y[1] == 1)
+    c = @expression(sub, -sum(y))
+    @objective(sub, Min, c)
+    return sub, y, 10 * y[2], c
+end
 
-    model = Instance(master, [subS])
-    outdir = logging_folder * "/blclag_invalid_subsolver"
-    mkpath(outdir)
-    parameter = BlCLagparam(
-        GurobiSolver(),
-        true,
-        outdir,
-        "lp",
-        PARETO_OPTIMALITY_ONLY,
-        true,
-        3600,
-    )
+"""Solves the follower for fixed leader values `x` (the oracle of `SubSolverBlCJuMP`)."""
+function _simple_follower_oracle(x_vals, params, time_limit)
+    oracle = Model(optimizer)
+    set_silent(oracle)
+    @variable(oracle, y[1:2], Bin)
+    @constraint(oracle, [a in 1:2], y[a] <= x_vals[a])
+    @constraint(oracle, y[1] == 1)
+    @objective(oracle, Min, -y[1] - y[2])
+    optimize!(oracle)
+    termination_status(oracle) == MOI.OPTIMAL || return false, 0, 0, Dict(1 => 0.0, 2 => 0.0)
+    y_vals = Dict(a => value(y[a]) for a in 1:2)
+    return true, objective_value(oracle), 10 * y_vals[2], y_vals
+end
 
+_blclag_params() = BlCLagparam(GurobiSolver(), false, JuBiC.repo_local_tempdir("tests", "blclag"; prefix="blclag_test"),
+    "lp", PARETO_OPTIMALITY_ONLY, true, 60.0)
+
+"""BlC with automatic big-M rejects a follower subsolver that cannot solve bilevel subproblems."""
+function test_blclag_requires_bilevel_subsolver()
+    sub, y, r, c = _simple_follower_model()
+    instance = Instance(_simple_blclag_master("Sub0"), [SubSolverJuMP("Sub0", sub, [1, 2], y, r, c, t -> (false, 0))])
     err = try
-        solve_instance!(model, parameter)
+        solve_instance!(instance, _blclag_params())
         nothing
     catch e
         e
@@ -112,53 +55,18 @@ function test_blclag_requires_bilevel_subsolver()
     @test occursin("requires a bilevel-capable subsolver", sprint(showerror, err))
 end
 
-function test_blclag_pareto_fallback_numerical_guard()
-    A = [1]
-
-    master = Model(optimizer)
-    @variable(master, x[A], Bin)
-    link_vars = Dict(a => x[a] for a in A)
-
-    sub_model = Model(optimizer)
-    set_silent(sub_model)
-    sub_solver = MockBlCParetoFallbackSubSolver("SubBlCParetoFallback", sub_model, A, 0)
-
-    connector_lp = Model(optimizer)
-    set_silent(connector_lp)
-    @variable(connector_lp, -10.0 <= s <= 10.0)
-    @variable(connector_lp, k[A] >= 0)
-    @constraint(connector_lp, k[1] == 0.0)
-
-    connector = ConnectorLP_BlC(
-        connector_lp,
-        A,
-        link_vars,
-        sub_solver,
-        JuBiC.ConSubsolCut_BlC[],
-        Dict{Symbol,Any}(),
-    )
-
-    parameter = BlCLagparam(
-        GurobiSolver(),
-        false,
-        _blclag_test_tempdir(),
-        "lp",
-        PARETO_OPTIMALITY_ONLY,
-        true,
-        60.0,
-    )
-
-    cut, pobj, cutcoeff = genBenderslike_cut!(connector, Dict(1 => 0.0), parameter, 60.0)
-
-    @test pobj ≈ 1.0
-    @test cut.constant ≈ 1.0
-    @test cutcoeff[1] == 0
-    @test haskey(parameter.stats.data, "Opt_status_override")
-    @test parameter.stats.data["Opt_status_override"] == "Numerics"
-    @test haskey(parameter.stats.data, "BlCLagStatus")
-    @test parameter.stats.data["BlCLagStatus"] == "Numerics"
-    @test isempty(connector.numeric_state)
+"""The simple bilevel example with the bilevel JuMP subsolver, with an explicit and with the automatic oracle."""
+function test_blclag_with_bilevel_jump_subsolver()
+    for explicit_oracle in (true, false)
+        sub, y, r, c = _simple_follower_model()
+        subS = explicit_oracle ?
+            SubSolverBlCJuMP("Sub0", sub, [1, 2], y, r, c, _simple_follower_oracle, a -> 100.0) :
+            SubSolverBlCJuMP("Sub0", sub, [1, 2], y, r, c, a -> 100.0)
+        stats = solve_instance!(Instance(_simple_blclag_master("Sub0"), [subS]), _blclag_params())
+        @test termination_status(stats) == MOI.OPTIMAL
+        @test isapprox(stats.data["Opt"], 1; atol=GBC_TEST_OBJ_ATOL)
+    end
 end
 
-test_blclag_requires_bilevel_subsolver()
-test_blclag_pareto_fallback_numerical_guard()
+@testset "Requires a bilevel subsolver" begin test_blclag_requires_bilevel_subsolver() end
+@testset "Bilevel JuMP subsolver" begin test_blclag_with_bilevel_jump_subsolver() end

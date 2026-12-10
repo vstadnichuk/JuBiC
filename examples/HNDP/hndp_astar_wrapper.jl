@@ -247,10 +247,6 @@ function _hndp_calculate_shortest_matrix(structure::HNDPAStarStructure, cs::Cost
     return _hndp_distances_to_sink(structure.graph, adaptive_costs, structure.destination)
 end
 
-function _hndp_matrix_nonnegative_on_graph(graph::DiGraph, matrix::AbstractMatrix)
-    return all(matrix[src(edge), dst(edge)] >= 0.0 for edge in edges(graph))
-end
-
 """Return shortest distances from every node to `sink` in a directed graph."""
 function _hndp_distances_to_sink(graph::DiGraph, costs::AbstractMatrix, sink::Int)
     n = nv(graph)

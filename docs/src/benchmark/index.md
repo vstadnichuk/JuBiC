@@ -57,8 +57,7 @@ of the solver, so every model can be solved with every solver. For this,
 use [`run_experiments`](../interface/experiments.md). The statistics in the
 rows of both runners are listed in [Collected Statistics](statistics.md).
 
-## Application pipelines
+## Example
 
-The [HNDP benchmark pipeline](../networks/benchmarks.md) in JuBiC Networks
-builds on these tools for large sweeps over generated network instances,
-including resumable runs, manifests, and plotting.
+The [batch experiments example](../networks/experiments.md) in JuBiC Networks
+runs `run_experiments` on generated network instances.

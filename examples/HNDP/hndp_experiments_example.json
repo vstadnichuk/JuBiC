@@ -1,0 +1,28 @@
+{
+  "parameter_seeds": [0, 1],
+  "instances": [
+    {
+      "name": "hazmat",
+      "topology": "sioux_falls",
+      "decision_arcs": 20,
+      "nusers": 2,
+      "construction_cost_max": 10
+    },
+    {
+      "name": "competition",
+      "topology": "sioux_falls",
+      "layered": true,
+      "risk": "negative",
+      "beta": 0.8,
+      "nusers": 2,
+      "availability_budget_count": 10
+    }
+  ],
+  "formulations": ["arc", "path"],
+  "path_enumeration_time_limit": 60,
+  "solvers": {
+    "gbc": {"solver": "GBC", "time_limit": 60, "integer_objective": true, "threads_master": 1, "threads_sub": 1},
+    "blc": {"solver": "BlC", "big_m": "user", "time_limit": 60, "integer_objective": true, "threads_master": 1, "threads_sub": 1},
+    "sd": {"solver": "StrongDuality", "product": "big_m", "time_limit": 60, "threads": 1}
+  }
+}

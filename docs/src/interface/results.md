@@ -18,6 +18,10 @@ optimize!(model, solver)    # with an explicit solver
    solve the same model with several solvers.
 3. **Solve** with the Core or AddOn solver and collect the results.
 
+A model without followers is solved as its leader problem, a single-level MIP,
+with the solver's MIP solver, time limit, and output settings (warning
+`:no_followers`).
+
 `optimize!` does not throw for structural problems or solver failures. It
 returns a `JuBiCResult` and stores it in the model, replacing the result of
 the previous solve. Check the status before reading values.
@@ -69,8 +73,10 @@ solve_time(model)           # seconds reported by the solver
     follower values are computed when you call `value` on a follower variable,
     which may take additional computation time. JuBiC solves the follower's
     JuMP model for the leader solution and returns the optimistic response:
-    among the follower-optimal solutions, the best one for the leader. This is
-    not available for followers with a custom subsolver. `MibS` returns no
+    among the follower-optimal solutions, the best one for the leader. With
+    [coupling constraints](coupling.md), all followers are computed together
+    so that their responses satisfy them. This is not available for followers
+    with a custom subsolver. `MibS` returns no
     variable values at all.
 
 Additional information is available through `compatibility_report(model)` and

@@ -1,84 +1,89 @@
 # JuBiC test suite.
 #
-# Tests are organized by the JuBiC block they cover:
+# Every test file belongs to a group (the JuBiC block it covers) and has a key:
 #
-#   core         decomposition solvers (GBC, BlC), subsolvers, status types
-#   addon        external solvers integrated into JuBiC (MibS)
-#   interface    bilevel modeling, compatibility checks, compilation, results
-#   benchmark    batch/experiment runner
-#   integration  cross-block regression tests
-#   networks     HNDP model generation (examples/HNDP; slow, not run by default)
+#   julia --project=. test/runtests.jl                       # default groups
+#   julia --project=. test/runtests.jl core interface        # whole groups
+#   julia --project=. test/runtests.jl core/numerics addon/mibs
+#   julia --threads 2 --project=. test/runtests.jl parallel  # needs 2 Julia threads
+#   julia --project=. test/runtests.jl list                  # print all tests
 #
-# Select groups with the environment variable JUBIC_TEST_GROUPS or with
-# command-line arguments, e.g.
+# The selection can also be given as JUBIC_TESTS="core/gbc interface" or as
+# `Pkg.test("JuBiC"; test_args=["core/gbc"])`. JUBIC_TEST_VERBOSE=1 prints the
+# results per group and per file.
 #
-#   julia --project=. test/runtests.jl interface core
-#   JUBIC_TEST_GROUPS=interface julia --project=. test/runtests.jl
-#
-# MibS-dependent tests are skipped when MibS does not work in the current
-# environment (see `mibs_available` in testutils.jl).
+# Some tests need an optional resource (see REQUIREMENTS). If it is missing,
+# the test file is skipped and reported as broken.
 
 include("testutils.jl")
 include(joinpath("fixtures", "simple_bilevel.jl"))
 
-const ALL_GROUPS = ["core", "addon", "interface", "benchmark", "integration", "networks"]
-const DEFAULT_GROUPS = ["core", "addon", "interface", "benchmark", "integration"]
+const TESTS = [
+    (group="core", key="labeling", title="Labeling algorithm", requires=nothing),
+    (group="core", key="status", title="Solve status", requires=nothing),
+    (group="core", key="gbc", title="GBC solver", requires=nothing),
+    (group="core", key="blclag", title="BlC with automatic big-M", requires=nothing),
+    (group="core", key="numerics", title="Numerical safeguards", requires=nothing),
+    (group="parallel", key="gbc", title="GBC with parallel separation", requires=:threads),
+    (group="addon", key="mibs", title="MibS", requires=:mibs),
+    (group="addon", key="strong_duality", title="StrongDuality", requires=nothing),
+    (group="interface", key="modeling", title="Modeling", requires=nothing),
+    (group="interface", key="compatibility", title="Compatibility", requires=nothing),
+    (group="interface", key="coupling", title="Coupling constraints", requires=nothing),
+    (group="interface", key="mapping", title="Parameter and result mapping", requires=nothing),
+    (group="interface", key="custom_subsolver", title="Custom subsolvers", requires=nothing),
+    (group="interface", key="io", title="Input and output", requires=nothing),
+    (group="benchmark", key="experiments", title="Experiments", requires=nothing),
+    (group="networks", key="generator", title="Network instance generator", requires=nothing),
+    (group="networks", key="arc_model", title="Arc formulation", requires=nothing),
+    (group="networks", key="path_model", title="Path formulation", requires=nothing),
+]
+const DEFAULT_GROUPS = ["core", "parallel", "addon", "interface", "benchmark"]
 
-function _selected_groups()
-    requested = isempty(ARGS) ? split(get(ENV, "JUBIC_TEST_GROUPS", ""), r"[,\s]+"; keepempty=false) : ARGS
-    groups = isempty(requested) ? DEFAULT_GROUPS : String.(requested)
-    unknown = setdiff(groups, ALL_GROUPS)
-    isempty(unknown) || error("Unknown test group(s) $(join(unknown, ", ")). Known groups: $(join(ALL_GROUPS, ", ")).")
-    return groups
-end
-
-const GROUP_FILES = Dict(
-    "core" => [
-        "Labeling" => "core/labeling.jl",
-        "Solve status" => "core/status.jl",
-        "GBC solver" => "core/gbc.jl",
-        "BlCLag solver" => "core/blclag.jl",
-        "Bilevel subsolvers" => "core/bilevel_subsolver.jl",
-        "Custom (oracle) subsolver" => "core/oracle_subsolver.jl",
-    ],
-    "addon" => [
-        "MibS solver" => "addon/mibs.jl",
-    ],
-    "interface" => [
-        "Modeling" => "interface/modeling.jl",
-        "Compatibility" => "interface/compatibility.jl",
-        "Solving" => "interface/solve.jl",
-        "Custom subsolver" => "interface/custom_subsolver.jl",
-        "Solver configuration" => "interface/config.jl",
-        "Input and output" => "interface/io.jl",
-        "Batch experiments" => "interface/experiments.jl",
-    ],
-    "benchmark" => [
-        "Batch solver" => "benchmark/batch.jl",
-    ],
-    "integration" => [
-        "v0.6 integration" => "integration/integration_v06.jl",
-    ],
-    "networks" => [
-        "HNDP model generation" => "../examples/HNDP/hndp_model_generation_tests.jl",
-    ],
+const REQUIREMENTS = Dict(
+    :mibs => ("a working MibS binary", mibs_available),
+    :threads => ("Julia started with at least 2 threads (julia --threads 2)", () -> Threads.nthreads() >= 2),
 )
 
-const SELECTED_GROUPS = _selected_groups()
-@info "Running JuBiC test groups: $(join(SELECTED_GROUPS, ", "))"
+_test_id(t) = "$(t.group)/$(t.key)"
+_test_file(t) = t.group == "networks" ? joinpath("..", "examples", "HNDP", "hndp_$(t.key)_tests.jl") : "$(t.group)/$(t.key).jl"
+
+function _selected_tests()
+    requested = isempty(ARGS) ? split(get(ENV, "JUBIC_TESTS", ""), r"[,\s]+"; keepempty=false) : String.(ARGS)
+    if requested == ["list"]
+        for t in TESTS
+            println(rpad(_test_id(t), 28), t.title, isnothing(t.requires) ? "" : "  (needs $(REQUIREMENTS[t.requires][1]))")
+        end
+        exit(0)
+    end
+    isempty(requested) && return [t for t in TESTS if t.group in DEFAULT_GROUPS]
+    selected = [t for t in TESTS if t.group in requested || _test_id(t) in requested]
+    known = union(Set(t.group for t in TESTS), Set(_test_id(t) for t in TESTS))
+    unknown = setdiff(requested, known)
+    isempty(unknown) || error("Unknown test(s) $(join(unknown, ", ")). Run `julia --project=. test/runtests.jl list` to see all tests.")
+    return selected
+end
+
+const SELECTED_TESTS = _selected_tests()
+@info "Running JuBiC tests: $(join(_test_id.(SELECTED_TESTS), ", "))"
 
 logger, io = JuBiC.new_file_logger(logging_folder * "/debuglog.txt", true)
 try
     with_logger(logger) do
-        # One umbrella testset: a failing group no longer aborts the remaining groups.
-        # JUBIC_TEST_VERBOSE=1 prints the results per group and per file.
         verbose = get(ENV, "JUBIC_TEST_VERBOSE", "0") == "1"
         @testset "JuBiC" verbose = verbose begin
-            for group in SELECTED_GROUPS
+            for group in unique(t.group for t in SELECTED_TESTS)
                 @testset "$(group)" verbose = verbose begin
-                    for (name, file) in GROUP_FILES[group]
-                        @testset "$(name)" begin
-                            include(joinpath(TEST_ROOT, file))
+                    for t in filter(t -> t.group == group, SELECTED_TESTS)
+                        @testset "$(t.title)" begin
+                            if !isnothing(t.requires) && !REQUIREMENTS[t.requires][2]()
+                                with_logger(ConsoleLogger()) do
+                                    @warn "Skipping $(_test_id(t)): needs $(REQUIREMENTS[t.requires][1])."
+                                end
+                                @test_skip "needs $(REQUIREMENTS[t.requires][1])"
+                            else
+                                include(joinpath(TEST_ROOT, _test_file(t)))
+                            end
                         end
                     end
                 end

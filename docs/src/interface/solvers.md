@@ -67,7 +67,9 @@ in the space of the linking variables, as described in our
 [paper](https://optimization-online.org/?p=28877). It is JuBiC's default solver.
 
 **Requirements**
-- No additional requirements.
+- Linking constraints in interdiction form ``y \le x`` with binary leader variables. General linking constraints are transformed automatically (see [Linking](linking.md#General-linking-constraints) and [Transformation of Linking Constraints](linking_transformation.md)).
+- To use custom subsolvers, give the linking constraints in interdiction form.
+- [Coupling constraints](coupling.md) are not supported.
 
 **Example usage**
 
@@ -152,7 +154,7 @@ objective_value(model)    # 7.0
 
 The full contract of these functions is described in
 [Custom subsolvers](custom_subsolvers.md). A larger example is the
-[A* routing follower](../networks/routing_oracle.md) of JuBiC Networks. For more
+[A* routing subsolver](../networks/astar_tutorial.md) of JuBiC Networks. For more
 complex applications, for example bilevel subsolvers that strengthen the GBC
 cuts (`GBC(big_m_with_lc = true)`), see the [Core documentation](../core/gbc.md).
 
@@ -168,6 +170,7 @@ you provide.
 
 **Requirements**
 - Every follower has a JuMP model.
+- Linking constraints in interdiction form ``y \le x`` with binary variables. General linking constraints are not accepted.
 - Big-M values for every follower, set with `set_big_m` (see
   [Big-M values](big_m.md)).
 
@@ -204,6 +207,7 @@ no paper on this method yet; the current state and experiments are on the
 
 **Requirements**
 - Every follower has a JuMP model.
+- Linking constraints in interdiction form ``y \le x`` with binary variables. General linking constraints are not accepted.
 - A **bilevel subsolver** for every follower (see below).
 
 **Example usage**
@@ -293,6 +297,7 @@ the MibS binary.
 **Requirements**
 - A working MibS binary (installed through `MibS_jll`).
 - Every follower has a JuMP model.
+- All variables are integer. General linking constraints are passed to MibS as written (see [Linking](linking.md#General-linking-constraints)).
 
 **Example usage**
 
@@ -317,6 +322,7 @@ Labbé, Ljubić and Schmidt,
 
 **Requirements**
 - Every follower has a JuMP model.
+- Linking constraints in interdiction form ``y \le x`` with binary leader variables. General linking constraints are transformed automatically (see [Linking](linking.md#General-linking-constraints) and [Transformation of Linking Constraints](linking_transformation.md)).
 - Only with the setting `product = :big_m`: big-M values that bound the
   followers' dual variables, set with `set_big_m`. The default setting
   `product = :indicator` needs no big-M values.

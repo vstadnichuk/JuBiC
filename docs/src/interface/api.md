@@ -19,6 +19,9 @@ followers
 ```@docs
 @linking
 add_linking!
+add_linking_constraint!
+@coupling
+add_coupling_constraint!
 ```
 
 ## Model parameters

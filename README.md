@@ -18,7 +18,7 @@ We would like to thank **Cedrick Wieber**, who contributed significantly to the 
 3. Explore the [`examples`](./examples) folder for advanced applications:
    - **HNDP**: Bilevel network design problems.
      - Demonstrates GBC, BlC, BlCLag, MiBS, and compact MIP-based formulations.
-     - Start with the [HNDP guide](./examples/HNDP/README.md); `run_hndp_manifest.jl` runs a configuration file or a three-file experiment directory.
+     - Start with the [HNDP guide](./examples/HNDP/README.md); `run_hndp_experiments.jl` runs batch experiments on generated instances with `run_experiments`.
 
 ---
 
@@ -56,7 +56,7 @@ The following branches contain the code and reproduction scripts associated with
   [`catalog-formulations-multi-follower-discrete-bilevel-network-design`](https://github.com/vstadnichuk/JuBiC/tree/catalog-formulations-multi-follower-discrete-bilevel-network-design).
 - *Bilevel Feasible Paths for the Station Location Problem* (2026, under review; draft available on request):
   [`bilevel-feasible-paths-for-the-station-location-problem`](https://github.com/vstadnichuk/JuBiC/tree/bilevel-feasible-paths-for-the-station-location-problem).
-  This branch also contains the OSM/GTFS-based multimodal network instance generator, which is not part of `main` as of v0.6.
+  This branch also contains the multimodal network instance generators (OSM/GTFS-based, bicycle stations, transit expansion), which are not part of `main`.
 
 ---
 

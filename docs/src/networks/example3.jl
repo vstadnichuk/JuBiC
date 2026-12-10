@@ -1,17 +1,16 @@
-using JuBiC
-include(joinpath(@__DIR__, "..", "..", "..", "examples", "HNDP", "hndp_model_generation.jl"))
+using JuBiC, JuMP
+include(joinpath(@__DIR__, "..", "..", "..", "examples", "HNDP", "hndp_path_model.jl"))
 
-config = Dict{String,Any}("parameter_seeds" => [17], "instances" => [
-    Dict{String,Any}("name"=>"routing_oracle", "instance_type"=>"constrained_shortest_path",
-        "topologies"=>["sioux_falls"], "nusers"=>[2],
-        "length_constrained"=>[false])
-])
-generated = only(generate_hndp_networks(config))
-solver = GurobiSolver()
-instance = build_hndp_gbc_instance(generated.instance, solver;
-    subproblem_method=HNDP_SUBPROBLEM_ASTAR)
-output = JuBiC.repo_local_tempdir("docs", "routing_oracle"; prefix="gbc")
-params = GBCparam(solver, false, output, "lp", PARETO_OPTIMALITY_ONLY, 60.0)
-params.stats.data["enable_output_logs"] = false
-result = solve_instance!(instance, params)
-println(result.data["Opt_status"])
+# A small instance with constrained shortest path followers
+net = generate_network_instance(Dict("topology" => "sioux_falls", "decision_arcs" => 15, "nusers" => 2,
+                                     "routing" => "constrained_shortest_path", "alpha" => 0.3, "seed" => 17))
+hndp = net.instance
+
+# the bilevel model, with the A* search as subsolver of every follower
+model = build_hndp_model(hndp)
+for (k, user) in enumerate(hndp.users)
+    set_subsolver(Follower(model, hndp_follower_name(k)), hndp_astar_subsolver(user, hndp))
+end
+
+optimize!(model, GBC(time_limit = 60.0))
+println(termination_status(model), " ", objective_value(model))

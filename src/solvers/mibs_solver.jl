@@ -63,6 +63,19 @@ function _solve_with_MibS_param_file_runner(model::BilevelJuMP.BilevelModel, par
         _validate_mibs_model_is_mip_mip(model)
         new_model, variables, objective, constraints, sense =
             BilevelJuMP._build_single_model(model, true)
+        # MibS prints the solution by column name, and BilevelJuMP's parser reads
+        # `x[i]` / `y[j]` as the 0-based upper / lower index in column order. User
+        # names such as `x[1]` would be misread, so the columns are renamed.
+        sort!(variables; by = v -> v.value)
+        lower_set = Set(variables)
+        n_upper, n_lower = 0, 0
+        for v in MOI.get(new_model, MOI.ListOfVariableIndices())
+            if v in lower_set
+                MOI.set(new_model, MOI.VariableName(), v, "y[$(n_lower)]"); n_lower += 1
+            else
+                MOI.set(new_model, MOI.VariableName(), v, "x[$(n_upper)]"); n_upper += 1
+            end
+        end
 
         MOI.write_to_file(new_model, mps_filename)
         BilevelJuMP._write_auxillary_file(

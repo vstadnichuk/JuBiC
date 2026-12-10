@@ -15,6 +15,24 @@ if !@isdefined(logging_folder)
 end
 
 """
+    failed_checks(name => ok, ...) -> Vector{String}
+
+The names of the failed checks. Use it as one test for a group of checks,
+`@test failed_checks(...) == String[]`; a failure then shows which checks failed.
+"""
+failed_checks(checks::Pair{String,Bool}...) = [name for (name, ok) in checks if !ok]
+
+"""Whether `f()` throws an exception of type `T`."""
+function throws(T::Type, f)
+    try
+        f()
+    catch e
+        return e isa T
+    end
+    return false
+end
+
+"""
     mibs_available() -> Bool
 
 Whether MibS can be used in this environment. Controlled by the environment
@@ -33,7 +51,6 @@ function mibs_available()
         else
             _MIBS_AVAILABLE = _probe_mibs()
         end
-        _MIBS_AVAILABLE || @warn "MibS is not available in this environment; MibS-dependent tests are skipped (set JUBIC_TEST_MIBS=1 to force them)."
     end
     return _MIBS_AVAILABLE
 end
@@ -50,24 +67,4 @@ function _probe_mibs()
         optimize!(model, MibS(time_limit=20.0))
     end
     return probe.status == MOI.OPTIMAL
-end
-
-"""
-    @mibs_testset "name" body
-
-Run `body` in a testset if MibS is available, otherwise record a skipped test.
-`name` must be a string literal.
-"""
-macro mibs_testset(name::String, body)
-    return esc(quote
-        if mibs_available()
-            @testset $name begin
-                $body
-            end
-        else
-            @testset $name begin
-                @test_skip "MibS unavailable"
-            end
-        end
-    end)
 end

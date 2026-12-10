@@ -1,8 +1,5 @@
 # Reading and writing JuBiCModels in the BOBILib / MibS file format (MPS + AUX).
 
-const _COMPLEMENT_SUFFIX = "_compl"
-const _COPY_SUFFIX = "_copy"
-
 _is_binary_bound(b::VariableBound) =
     b.is_binary || (b.is_integer && something(b.lower_bound, 0.0) == 0.0 && b.upper_bound == 1.0)
 
@@ -19,41 +16,20 @@ function _new_variable!(level, name::String, b::VariableBound)
 end
 
 """
-Normalize a two-term follower row to `a*y + b*x <= c` with `a > 0`.
-Returns `(y, a, b, c)` or `nothing`.
-"""
-function _two_term_le(mps::MPSData, row::String, x::String, follower_vars)
-    entries = get(mps.columns, row, Tuple{String,Number}[])
-    length(entries) == 2 || return nothing
-    sign = row in mps.rows_less_than ? 1.0 : row in mps.rows_greater_than ? -1.0 : return nothing
-    ycol = findfirst(e -> e[1] != x, entries)
-    xcol = findfirst(e -> e[1] == x, entries)
-    (isnothing(ycol) || isnothing(xcol)) && return nothing
-    y = entries[ycol][1]
-    y in follower_vars || return nothing
-    a, b, c = sign * entries[ycol][2], sign * entries[xcol][2], sign * get(mps.rhs, row, 0.0)
-    a > 0 || return nothing
-    return (y, a, b, c)
-end
-
-"""
     read_bobilib(mps_file, aux_file; follower_name = "Follower") -> JuBiCModel
 
 Read a bilevel instance in the BOBILib / MibS file format (an MPS file and an
 AUX file) into a `JuBiCModel` with a single follower.
 
-Leader variables that appear in follower constraints are turned into linking:
+Follower rows that contain leader variables become linking constraints, stored
+as written with the row name as resource key (see
+`add_linking_constraint!`); the compatibility check reports rows a solver
+cannot handle. Follower rows with only leader variables become leader
+constraints.
 
-- A row `y <= C x` (`C >= 1`, `y` binary) becomes the linking `y <= x`.
-- A row `y <= C (1 - x)` becomes the linking `y <= x̄` with a new leader variable
-  `x̄ = 1 - x` (named `x_compl`).
-- Otherwise, `x` must be binary. The follower gets a copy `x_copy` of `x`, which
-  is fixed to `x` by two linking constraints (`x_copy <= x` and
-  `1 - x_copy <= x̄`).
-
-Leader constraints that contain follower variables are recorded as model issues,
-so the compatibility check reports them. Variables keep their names in the
-files; look them up with `variable_by_name(model, name)`.
+Leader rows that contain follower variables become coupling constraints (see
+`add_coupling_constraint!`). Variables keep their names in the files; look them
+up with `variable_by_name(model, name)`.
 """
 function read_bobilib(mps_file::AbstractString, aux_file::AbstractString; follower_name="Follower")
     mps = _read_mps(String(mps_file))
@@ -68,86 +44,31 @@ function read_bobilib(mps_file::AbstractString, aux_file::AbstractString; follow
         vars[name] = _new_variable!(level, name, mps.bounds[name])
     end
 
-    follower_rows = [row for row in vcat(mps.rows_less_than, mps.rows_greater_than, mps.rows_equal) if row in aux.constraints]
-    rows_of = Dict{String,Vector{String}}()
-    for row in follower_rows, (name, _) in get(mps.columns, row, Tuple{String,Number}[])
-        name in follower_vars && continue
-        push!(get!(rows_of, name, String[]), row)
-    end
-
-    complements = Dict{String,VariableRef}()
-    function complement(x::String)
-        get!(complements, x) do
-            xbar = @variable(Upper(model), base_name = x * _COMPLEMENT_SUFFIX, binary = true)
-            @constraint(Upper(model), vars[x] + xbar == 1)
-            xbar
-        end
-    end
-
-    # Classify a follower row containing leader variable x as a direct link
-    # (y <= C x) or a complement link (y <= C (1 - x)), C >= 1, y binary.
-    function link_pattern(row, x)
-        simple = _two_term_le(mps, row, x, follower_vars)
-        isnothing(simple) && return nothing
-        y, a, b, c = simple
-        _is_binary_bound(mps.bounds[y]) || return nothing
-        iszero(c) && b < 0 && -b / a >= 1 && return (:direct, y)
-        b > 0 && c == b && b / a >= 1 && return (:complement, y)
-        return nothing
-    end
-    _key(base, k) = k == 1 ? base : "$(base)_$(k)"
-
-    consumed = Set{String}()           # follower rows replaced by linking
-    copies = Dict{String,VariableRef}()   # leader variable => follower copy
-    for x in sort!(collect(keys(rows_of)))
-        rows = rows_of[x]
-        patterns = [link_pattern(row, x) for row in rows]
-        if _is_binary_bound(mps.bounds[x]) && all(!isnothing, patterns)
-            ndirect, ncompl = 0, 0
-            for (row, (kind, y)) in zip(rows, patterns)
-                if kind == :direct
-                    ndirect += 1
-                    key = _key(x, ndirect)
-                    add_linking!(F, [key], Dict(key => vars[y]), Dict(key => vars[x]))
-                else
-                    ncompl += 1
-                    key = _key(x * _COMPLEMENT_SUFFIX, ncompl)
-                    add_linking!(F, [key], Dict(key => vars[y]), Dict(key => complement(x)))
-                end
-                push!(consumed, row)
-            end
-            continue
-        end
-        _is_binary_bound(mps.bounds[x]) || throw(UnsupportedInstanceFormatError(
-            "Unsupported instance: the leader variable '$x' appears in follower constraints but is not binary. " *
-            "JuBiC needs binary linking between the levels."))
-        xc = @variable(F, base_name = x * _COPY_SUFFIX, binary = true)
-        xbarc = @variable(F, base_name = x * _COMPLEMENT_SUFFIX * _COPY_SUFFIX, binary = true)
-        @constraint(F, xc + xbarc == 1)
-        key = x * _COMPLEMENT_SUFFIX
-        add_linking!(F, [x, key], Dict(x => xc, key => xbarc), Dict(x => vars[x], key => complement(x)))
-        copies[x] = xc
-    end
-
     for (rows, sense) in ((mps.rows_less_than, :le), (mps.rows_greater_than, :ge), (mps.rows_equal, :eq))
         for row in rows
-            row in consumed && continue
             entries = get(mps.columns, row, Tuple{String,Number}[])
             isempty(entries) && continue
-            is_follower = row in aux.constraints
-            expr = AffExpr(0.0)
+            expr = AffExpr(-Float64(get(mps.rhs, row, 0.0)))     # row as expr <sense> 0
             for (name, coef) in entries
-                var = is_follower && haskey(copies, name) ? copies[name] : vars[name]
-                add_to_expression!(expr, Float64(coef), var)
+                add_to_expression!(expr, Float64(coef), vars[name])
             end
-            level = is_follower ? F : Upper(model)
-            rhs = Float64(get(mps.rhs, row, 0.0))
+            leaders = [name for (name, _) in entries if !(name in follower_vars)]
+            is_follower = row in aux.constraints
+            if is_follower && !isempty(leaders) && length(leaders) < length(entries)
+                add_linking_constraint!(F, row, expr, sense)
+                continue
+            end
+            if !is_follower && length(leaders) < length(entries)     # leader row with follower variables
+                add_coupling_constraint!(model, row, expr, sense)
+                continue
+            end
+            level = is_follower && isempty(leaders) ? F : Upper(model)
             if sense == :le
-                @constraint(level, expr <= rhs, base_name = row)
+                @constraint(level, expr <= 0, base_name = row)
             elseif sense == :ge
-                @constraint(level, expr >= rhs, base_name = row)
+                @constraint(level, expr >= 0, base_name = row)
             else
-                @constraint(level, expr == rhs, base_name = row)
+                @constraint(level, expr == 0, base_name = row)
             end
         end
     end
@@ -257,7 +178,8 @@ Write `model` in the BOBILib / MibS file format: `name.mps` and `name.aux` in
 `folder`. All followers are aggregated into one lower level, whose objective is
 the sum of the follower objectives (exact, since the followers are
 independent). The linking constraints become lower-level constraints
-`y - x <= 0`. All objectives are written in minimization form. Objective
+`y - x <= 0`; general linking constraints are written as declared, and coupling
+constraints as upper-level constraints. All objectives are written in minimization form. Objective
 constants are not written (a warning is logged).
 """
 function write_bobilib(m::JuBiCModel, name::AbstractString; folder::AbstractString=".")
@@ -273,13 +195,17 @@ function write_bobilib(m::JuBiCModel, name::AbstractString; folder::AbstractStri
     names = _unique_names(all_vars, base)
     lower_set = Set(last.(follower_vars))
 
-    upper_rows = _model_rows(m.leader)
+    _row(func, sense) = (row = copy(func); row.constant = 0.0; (row, sense == :le ? 'L' : sense == :ge ? 'G' : 'E', -JuMP.constant(func)))
+    upper_rows = vcat(_model_rows(m.leader), [_row(func, sense) for (_, func, sense) in m.couplings])
     lower_rows = Tuple{AffExpr,Char,Float64}[]
     for f in m.followers
         append!(lower_rows, _model_rows(f.model))
         for a in f.resources
             y, x = f.links[a]
             push!(lower_rows, (AffExpr(0.0, y => 1.0, x => -1.0), 'L', 0.0))
+        end
+        for (_, func, sense) in f.general_links           # as written: func <sense> 0
+            push!(lower_rows, _row(func, sense))
         end
     end
     rows = vcat(upper_rows, lower_rows)

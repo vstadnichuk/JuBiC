@@ -1,20 +1,10 @@
-# HNDP A* Subsolver Tutorial
+# A* Routing Subsolver
 
-The HNDP example uses JuBiC's generic [`AStarSolver`](../core/astar.md)
-wrapper to implement a graph-specific follower oracle. This page explains the
-HNDP implementation.
-
-The implementation is in `examples/HNDP/hndp_astar_wrapper.jl`.
-
-## When This Pattern Applies
-
-Use an `AStarSolver`-style subsolver when the follower problem is more naturally
-solved by a custom labeling algorithm than by repeatedly building and solving a
-JuMP model.
-
-For HNDP, each follower is a shortest-path or constrained-shortest-path problem.
-The A* wrapper is therefore used instead of a JuMP follower model in selected
-arc-based decomposition runs.
+JuBiC offers a generic A* solver wrapper, [`AStarSolver`](../core/astar.md), to
+implement various types of labeling algorithms for routing problems. In the
+following example, we show how to apply it to solve a constrained shortest path
+problem on the follower level. The implementation is in
+`examples/HNDP/hndp_astar_wrapper.jl`.
 
 ## Step 1: Define the Label
 
@@ -149,21 +139,7 @@ function dominate_w(::HNDPAStarLabel, a, b, structure::HNDPAStarStructure, cs::C
 end
 ```
 
-## Step 7: Validate Algorithm Assumptions
-
-The HNDP A* implementation assumes nonnegative active arc costs. This is checked
-once before the relevant solve:
-
-```julia
-function validate_nonnegative_arc_costs(sol::AStarSolver, xmapping, cs::CostStructure, params::SolverParam)
-    # throws ArgumentError if an available arc has negative active cost
-end
-```
-
-This guard is intentionally explicit. Negative reduced costs can invalidate the
-A* heuristic and dominance logic.
-
-## Step 8: Build the JuBiC Subsolver
+## Step 7: Build the JuBiC Subsolver
 
 Finally, HNDP packages the structure into an `AStarSolver`:
 
@@ -192,15 +168,31 @@ function build_hndp_astar_user(user::User, hndp::HNDPwC, decision_arcs)
 end
 ```
 
-The returned object can be used by HNDP model builders as
-`HNDP_SUBPROBLEM_ASTAR`.
+## Step 8: Use It in the Interface Model
 
-## Nonnegative-cost requirement
+`hndp_astar_subsolver(user, hndp)` (in `examples/HNDP/hndp_interface.jl`) wraps
+the `AStarSolver` of a follower as a
+[custom subsolver](../interface/custom_subsolvers.md), which is set for each
+follower of the model with `set_subsolver`
+([example3.jl](example3.jl)):
 
-The HNDP A* wrapper checks transition costs for the active cost state before
-search. Values below `-1e-4` are rejected; smaller negative numerical noise is
-clamped to zero. GBC also uses `MASTER_LEVEL` costs for lower-bound computation,
-so the default negative operator/profit coefficients of competition and
-multimodal generators are not valid for that call. Use the MIP oracle for those
-instances, or nonnegative operator-cost data. The maintained
-[routing example](../networks/routing_oracle.md) uses the latter.
+```julia
+include("examples/HNDP/hndp_path_model.jl")
+
+net = generate_network_instance(Dict("topology" => "sioux_falls", "decision_arcs" => 15, "nusers" => 2,
+                                     "routing" => "constrained_shortest_path", "alpha" => 0.3, "seed" => 17))
+hndp = net.instance
+model = build_hndp_model(hndp)
+for (k, user) in enumerate(hndp.users)
+    set_subsolver(Follower(model, hndp_follower_name(k)), hndp_astar_subsolver(user, hndp))
+end
+optimize!(model, GBC(time_limit = 60.0))
+```
+
+`build_hndp_model(hndp; subsolver = :astar)` does the same.
+
+!!! note
+    The implemented A* search requires the objective function of every
+    subsolver call to be nonnegative on all arcs. GBC also asks for paths of
+    minimal leader cost, so instances with negative leader costs
+    (`"risk": "negative"`) need the JuMP followers.

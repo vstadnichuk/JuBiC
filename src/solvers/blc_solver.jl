@@ -75,6 +75,7 @@ function solve_with_BLC!(inst::Instance, param::BLCparam)
             @error "BlCsolver suffered an error: $e"
             @error stacktrace(catch_backtrace())
             new_stat!(param.stats, "BlCStatus", "Terminate")
+            record_solver_error!(param.stats, e)
         end
     else
         # print solution to logger and collected data

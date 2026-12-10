@@ -41,11 +41,13 @@ mutable struct FollowerData
     subsolver::Union{Nothing,Function}
     bilevel_subsolver::Union{Nothing,Function}
     big_m::Union{Nothing,Function}
+    general_links::Vector{Tuple{Any,AffExpr,Symbol}}  # (resource key, func, sense) of general linking constraints func <op> 0, as written
 end
 
 FollowerData(name::String) = FollowerData(
     name, JuMP.Model(), MOI.MIN_SENSE, zero(AffExpr), false, Any[],
     Dict{Any,Tuple{VariableRef,VariableRef}}(), nothing, nothing, nothing,
+    Tuple{Any,AffExpr,Symbol}[],
 )
 
 """
@@ -67,10 +69,12 @@ mutable struct JuBiCModel
     issues::Vector{ModelIssue}
     solver::Any
     result::Any
+    couplings::Vector{Tuple{Any,AffExpr,Symbol}}   # (key, func, sense) of coupling constraints func <op> 0, as written
 end
 
 function JuBiCModel(; solver=nothing)
-    return JuBiCModel(JuMP.Model(), MOI.MIN_SENSE, zero(AffExpr), false, FollowerData[], nothing, ModelIssue[], solver, nothing)
+    return JuBiCModel(JuMP.Model(), MOI.MIN_SENSE, zero(AffExpr), false, FollowerData[], nothing, ModelIssue[], solver, nothing,
+        Tuple{Any,AffExpr,Symbol}[])
 end
 
 function Base.show(io::IO, m::JuBiCModel)
@@ -182,7 +186,7 @@ function JuMP.add_constraint(v::UpperView, con::JuMP.AbstractConstraint, name::S
     end
     push!(m.issues, ModelIssue(:coupling_constraint,
         "Leader constraint '$(isempty(name) ? string(JuMP.jump_function(con)) : name)' contains follower variables ($(join(string.(foreign), ", "))). " *
-        "Constraints coupling leader and follower variables at the leader level are not supported by the current JuBiC solvers.",
+        "Declare leader constraints with follower variables with @coupling(model, ...).",
     ))
     return RecordedConstraintRef(:coupling_constraint, length(m.issues))
 end
@@ -250,12 +254,81 @@ function add_linking!(F::FollowerView, resources, y, x)
     return nothing
 end
 
+############ General linking constraints ############
+#
+# `@linking` accepts any linear constraint with both follower and leader
+# variables. It is stored as written; GBC and StrongDuality transform it exactly
+# into the basic form `y <= x` when the model is compiled (see
+# `_direct_linking_model` in compile.jl), and the compatibility check reports
+# constraints a solver cannot handle (BlC accepts only the basic form).
+
+"""Whether `v` only takes the values 0 and 1: binary, or integer with bounds in [0, 1]."""
+function _is_binary_valued(v::VariableRef)
+    is_binary(v) && return true
+    is_integer(v) || return false
+    lb = is_fixed(v) ? fix_value(v) : has_lower_bound(v) ? lower_bound(v) : -Inf
+    ub = is_fixed(v) ? fix_value(v) : has_upper_bound(v) ? upper_bound(v) : Inf
+    return lb >= 0 && ub <= 1
+end
+
+"""
+    add_linking_constraint!(F::FollowerView, key, func, sense::Symbol)
+
+Declare the linking constraint `func <= 0` (`sense = :le`), `func >= 0` (`:ge`)
+or `func == 0` (`:eq`) of follower `F`, where `func` is any affine expression with
+at least one variable of `F` and at least one leader variable (other
+constraints belong in `@constraint`). The basic form `y - x <= 0` with binary
+`y` and `x` becomes the linking of resource `key`. Every other constraint is
+stored as written; solvers that need the basic form transform it when the model
+is compiled, and the compatibility check reports constraints a solver cannot
+handle (see `@linking`).
+"""
+function add_linking_constraint!(F::FollowerView, key, func, sense::Symbol)
+    m, f = F.model, F.data
+    sense in (:le, :ge, :eq) || throw(ArgumentError("The sense of a linking constraint must be :le, :ge or :eq."))
+    func = convert(AffExpr, func)
+    ys = [v for v in keys(func.terms) if _owner_label(m, v) === f]
+    xs = [v for v in keys(func.terms) if _owner_label(m, v) === :leader]
+    length(ys) + length(xs) == length(func.terms) || throw(ArgumentError(
+        "The linking constraint $(func) of follower $(f.name) for resource $(repr(key)) contains variables of another follower or model.",
+    ))
+    isempty(xs) && throw(ArgumentError(
+        "The linking constraint $(func) of follower $(f.name) for resource $(repr(key)) contains no leader variable. Use @constraint(F, ...) instead.",
+    ))
+    isempty(ys) && throw(ArgumentError(
+        "The linking constraint $(func) of follower $(f.name) for resource $(repr(key)) contains no variable of follower $(f.name). Use @constraint(Upper(model), ...) instead.",
+    ))
+
+    # the basic form y <= x with binary variables
+    if sense == :le && length(ys) == 1 && length(xs) == 1 && iszero(JuMP.constant(func)) &&
+       func.terms[ys[1]] == 1 && func.terms[xs[1]] == -1 && _is_binary_valued(ys[1]) && _is_binary_valued(xs[1])
+        return _add_link!(m, f, key, ys[1], xs[1])
+    end
+    (haskey(f.links, key) || any(g -> g[1] == key, f.general_links)) && throw(ArgumentError(
+        "Follower $(f.name) already has a linking constraint for resource $(repr(key)).",
+    ))
+    push!(f.general_links, (key, func, sense))
+    return nothing
+end
+
 """
     @linking(F, [a in A], y[a] <= x[a])
+    @linking(F, [a in A], lhs <op> rhs)
 
-Declare the linking constraints `y[a] <= x[a]` between follower `F` and the
-leader for all resources `a in A`. Both variables must be binary. This is the
-only way a follower may depend on the leader decision.
+Declare linking constraints between follower `F` and the leader for all
+resources `a in A`. This is the only way a follower may depend on the leader
+decision.
+
+The basic form is `y[a] <= x[a]` with binary follower variable `y[a]` and binary
+leader variable `x[a]`. More generally, `lhs <op> rhs` (`<=`, `>=` or `==`) may
+be any linear constraint with variables of both `F` and the leader, for example
+`2y[a] <= 3x[a]`, `y[a] == x[a]`, `y[a] <= 1 - x[a]`, or
+`sum(y[a, k] for k in K) <= 4x[a]`. Constraints of a single level belong in
+`@constraint`. Linking constraints are stored as written. GBC and
+StrongDuality transform them exactly into the basic form when compiling the
+model, using complements `1 - y` and `1 - x` and, for constraints with several
+variables, follower copies of the leader variables; they need binary leader
+variables. BlC accepts only the basic form.
 """
 macro linking(F, index, expr)
     (index isa Expr && index.head in (:vect, :vcat) && length(index.args) == 1) ||
@@ -268,12 +341,88 @@ macro linking(F, index, expr)
     else
         error("@linking: the index set must have the form [a in A].")
     end
-    (expr isa Expr && expr.head == :call && expr.args[1] in (:<=, :≤) && length(expr.args) == 3) ||
-        error("@linking: the linking must have the form y[a] <= x[a].")
+    senses = Dict(:<= => :le, :≤ => :le, :>= => :ge, :≥ => :ge, :(==) => :eq)
+    (expr isa Expr && expr.head == :call && haskey(senses, expr.args[1]) && length(expr.args) == 3) ||
+        error("@linking: the linking must be a constraint lhs <= rhs, lhs >= rhs, or lhs == rhs.")
     lhs, rhs = expr.args[2], expr.args[3]
-    ylookup = Expr(:->, var, lhs)
-    xlookup = Expr(:->, var, rhs)
-    return esc(:($(GlobalRef(@__MODULE__, :add_linking!))($F, $set, $ylookup, $xlookup)))
+    sense = QuoteNode(senses[expr.args[1]])
+    add = GlobalRef(@__MODULE__, :add_linking_constraint!)
+    return esc(:(for $var in $set
+        $add($F, $var, ($lhs) - ($rhs), $sense)
+    end))
+end
+
+############ Coupling constraints ############
+#
+# Coupling constraints are leader constraints that contain follower variables
+# (possibly of several followers). They are stored as written. The followers do
+# not see them: they restrict which optimal follower responses the leader may
+# choose (optimistic setting).
+
+"""
+    add_coupling_constraint!(model::JuBiCModel, key, func, sense::Symbol)
+
+Declare the coupling constraint `func <= 0` (`sense = :le`), `func >= 0` (`:ge`)
+or `func == 0` (`:eq`), where `func` is an affine expression in leader and
+follower variables with at least one follower variable. `key` identifies the
+constraint in messages (see `@coupling`).
+"""
+function add_coupling_constraint!(m::JuBiCModel, key, func, sense::Symbol)
+    sense in (:le, :ge, :eq) || throw(ArgumentError("The sense of a coupling constraint must be :le, :ge or :eq."))
+    func = convert(AffExpr, func)
+    labels = [_owner_label(m, v) for v in keys(func.terms)]
+    any(l -> l === :unknown, labels) && throw(ArgumentError(
+        "The coupling constraint $(func) for $(repr(key)) contains variables that belong to no level of this model.",
+    ))
+    any(l -> l isa FollowerData, labels) || throw(ArgumentError(
+        "The coupling constraint $(func) for $(repr(key)) contains no follower variable. Use @constraint(Upper(model), ...) instead.",
+    ))
+    push!(m.couplings, (key, func, sense))
+    return nothing
+end
+add_coupling_constraint!(v::UpperView, key, func, sense::Symbol) = add_coupling_constraint!(v.model, key, func, sense)
+
+"""
+    @coupling(model, lhs <op> rhs)
+    @coupling(model, [i in I], lhs <op> rhs)
+
+Declare coupling constraints: leader constraints that contain follower
+variables, possibly of several followers. `<op>` is `<=`, `>=` or `==`. The
+followers do not see these constraints; they restrict which optimal follower
+responses the leader may choose. The second form declares one constraint per
+`i in I`.
+"""
+macro coupling(model, args...)
+    length(args) in (1, 2) || error("@coupling: use @coupling(model, constraint) or @coupling(model, [i in I], constraint).")
+    expr = last(args)
+    senses = Dict(:<= => :le, :≤ => :le, :>= => :ge, :≥ => :ge, :(==) => :eq)
+    (expr isa Expr && expr.head == :call && haskey(senses, expr.args[1]) && length(expr.args) == 3) ||
+        error("@coupling: the coupling must be a constraint lhs <= rhs, lhs >= rhs, or lhs == rhs.")
+    lhs, rhs = expr.args[2], expr.args[3]
+    sense = QuoteNode(senses[expr.args[1]])
+    add = GlobalRef(@__MODULE__, :add_coupling_constraint!)
+    length(args) == 1 && return esc(:($add($model, nothing, ($lhs) - ($rhs), $sense)))
+    index = args[1]
+    (index isa Expr && index.head in (:vect, :vcat) && length(index.args) == 1) ||
+        error("@coupling: the index set must have the form [i in I].")
+    it = index.args[1]
+    if it isa Expr && it.head == :call && it.args[1] in (:in, :∈)
+        var, set = it.args[2], it.args[3]
+    elseif it isa Expr && it.head == :(=)
+        var, set = it.args[1], it.args[2]
+    else
+        error("@coupling: the index set must have the form [i in I].")
+    end
+    return esc(:(for $var in $set
+        $add($model, $var, ($lhs) - ($rhs), $sense)
+    end))
+end
+
+"""Add `expr <sense> 0` to `model`."""
+function _add_sense_constraint!(model, expr, sense::Symbol)
+    sense == :le && return @constraint(model, expr <= 0)
+    sense == :ge && return @constraint(model, expr >= 0)
+    return @constraint(model, expr == 0)
 end
 
 ############ Objectives ############

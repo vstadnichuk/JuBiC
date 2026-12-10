@@ -87,27 +87,63 @@ function _check_bilevel_structure!(b::_ReportBuilder, m::JuBiCModel)
         _error!(b, issue.code, issue.message)
     end
     if isempty(m.followers)
-        _error!(b, :no_followers, "The model has no follower. Add one with Follower(model, name) or Lower(model).")
+        _warning!(b, :no_followers, "The model has no follower; the leader problem is solved as a single-level MIP.")
     end
     m.has_upper_objective || _warning!(b, :no_leader_objective, "No leader objective was set; the leader objective is 0.")
     _check_constraint_types!(b, m.leader, "The leader")
 
     for f in m.followers
         f.has_objective || _warning!(b, :no_follower_objective, "Follower $(f.name) has no objective; it is treated as a feasibility problem (objective 0).")
-        if isempty(f.resources)
+        if isempty(f.resources) && isempty(f.general_links)
             _error!(b, :no_linking,
                 "Follower $(f.name) has no linking with the leader. Declare it with @linking(F, [a in A], y[a] <= x[a]).")
-        end
-        for a in f.resources
-            y, x = f.links[a]
-            is_binary(x) || _error!(b, :nonbinary_linking, "The leader linking variable $(x) of resource $(repr(a)) must be binary.")
-            is_binary(y) || _error!(b, :nonbinary_linking, "The linking variable $(y) of follower $(f.name) for resource $(repr(a)) must be binary.")
         end
         _check_constraint_types!(b, f.model, "Follower $(f.name)")
     end
 end
 
+"""GBC, BlC, and StrongDuality need binary linking: `y <= x` with binary `y` and `x`, and binary leader variables in general linking constraints."""
+function _check_binary_linking!(b::_ReportBuilder, m::JuBiCModel, s)
+    for f in m.followers
+        for a in f.resources
+            y, x = f.links[a]
+            _is_binary_valued(x) || _error!(b, :nonbinary_linking, "$(solver_name(s)) needs binary linking, but the leader linking variable $(x) of resource $(repr(a)) is not binary. Use MibS().")
+            _is_binary_valued(y) || _error!(b, :nonbinary_linking, "$(solver_name(s)) needs binary linking, but the linking variable $(y) of follower $(f.name) for resource $(repr(a)) is not binary.")
+        end
+        for (a, func, _) in f.general_links, x in keys(func.terms)
+            JuMP.owner_model(x) === m.leader && !_is_binary_valued(x) && _error!(b, :nonbinary_linking,
+                "$(solver_name(s)) needs binary leader variables in linking constraints, but $(x) in the linking constraint of follower $(f.name) for resource $(repr(a)) is not binary. Use MibS().")
+        end
+    end
+end
+
 _follower_has_model(f::FollowerData) = num_variables(f.model) > 0
+
+"""Record the general linking constraints the solver transforms when compiling: `:transformed_linking => Dict(follower => keys)`."""
+function _note_linking_transformation!(b::_ReportBuilder, m::JuBiCModel)
+    transformed = Dict(f.name => [g[1] for g in f.general_links] for f in m.followers if !isempty(f.general_links))
+    isempty(transformed) || (b.decisions[:transformed_linking] = transformed)
+end
+
+"""Solvers without the automatic transformation (BlC) need all linking constraints in interdiction form `y <= x`."""
+function _check_interdiction_linking!(b::_ReportBuilder, m::JuBiCModel, s)
+    for f in m.followers
+        isempty(f.general_links) && continue
+        _error!(b, :general_linking,
+            "$(solver_name(s)) needs linking constraints in interdiction form y <= x, but follower $(f.name) has the general linking constraints " *
+            "$(join((repr(g[1]) for g in f.general_links), ", ")). Write them in interdiction form, or use GBC() or StrongDuality().")
+    end
+end
+
+"""Custom subsolvers answer queries over the user's resources; general linking constraints are transformed into other resources."""
+function _check_general_linking_subsolvers!(b::_ReportBuilder, m::JuBiCModel)
+    for f in m.followers
+        isempty(f.general_links) && continue
+        (isnothing(f.subsolver) && isnothing(f.bilevel_subsolver)) && continue
+        _error!(b, :general_linking_custom_subsolver,
+            "Follower $(f.name) has general linking constraints and a custom subsolver. To use custom subsolvers, give the linking constraints in interdiction form y <= x.")
+    end
+end
 
 """
     check_compatibility(model::JuBiCModel, solver = selected_solver(model)) -> CompatibilityReport
@@ -120,6 +156,11 @@ check_compatibility(m::JuBiCModel) = check_compatibility(m, selected_solver(m))
 function check_compatibility(m::JuBiCModel, s::GBC)
     b = _ReportBuilder()
     _check_bilevel_structure!(b, m)
+    _check_binary_linking!(b, m, s)
+    _check_general_linking_subsolvers!(b, m)
+    _note_linking_transformation!(b, m)
+    isempty(m.couplings) || _error!(b, :coupling_constraint,
+        "GBC does not support coupling constraints, but the model has $(length(m.couplings)). Use BlC(), StrongDuality(), or MibS().")
     for f in m.followers
         isnothing(f.subsolver) && !_follower_has_model(f) &&
             _error!(b, :empty_follower, "Follower $(f.name) has neither variables nor a custom subsolver.")
@@ -147,6 +188,8 @@ function check_compatibility(m::JuBiCModel, s::BlC)
     s.follower in (:auto, :jump, :mibs) ||
         _error!(b, :invalid_parameter, "BlC(follower = $(repr(s.follower))) is not supported. Use :auto, :jump, or :mibs.")
     _check_bilevel_structure!(b, m)
+    _check_binary_linking!(b, m, s)
+    _check_interdiction_linking!(b, m, s)
 
     # BlC forms its cuts over all resources; followers linked to only some of
     # them are padded with unused dummy linking variables when compiling.
@@ -223,6 +266,8 @@ function check_compatibility(m::JuBiCModel, s::StrongDuality)
     s.product in (:indicator, :big_m) ||
         _error!(b, :invalid_parameter, "StrongDuality(product = $(repr(s.product))) is not supported. Use :indicator or :big_m.")
     _check_bilevel_structure!(b, m)
+    _check_binary_linking!(b, m, s)
+    _note_linking_transformation!(b, m)
     for f in m.followers
         if !_follower_has_model(f)
             _error!(b, :empty_follower, "Follower $(f.name) has no JuMP model, which the strong-duality reformulation needs.")

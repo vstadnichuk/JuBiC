@@ -59,7 +59,7 @@ export ParetoCut, PARETO_NONE, PARETO_OPTIMALITY_ONLY, PARETO_OPTIMALITY_AND_FEA
 # Custom follower subsolvers
 export SubSolverOracle, FollowerQuery, FollowerResponse, infeasible_response
 # Interface
-export JuBiCModel, Upper, Lower, Follower, followers, @linking, add_linking!
+export JuBiCModel, Upper, Lower, Follower, followers, @linking, add_linking!, add_linking_constraint!, @coupling, add_coupling_constraint!
 export set_big_m, set_subsolver, set_bilevel_subsolver, set_solver, selected_solver
 export AbstractJuBiCSolver, GBC, BlC, MibS, StrongDuality, OutputOptions, solver_from_config, register_solver!
 export check_compatibility, CompatibilityReport, CompatibilityIssue, CompatibilityStatus, COMPATIBLE, COMPATIBLE_WITH_WARNINGS, INCOMPATIBLE

@@ -1,274 +1,122 @@
-# HNDP Instances
+# Network Instance Generation
 
-The HNDP example uses generated instance families to turn the mathematical model
-from the motivation page into concrete computational test cases.
+Over time, we developed a variety of instance generators for different classes
+of [bilevel network design problems](motivation.md). They are now combined in
+one function, `generate_network_instance(spec)` in
+`examples/HNDP/hndp_generator.jl`. An instance consists of four components:
 
-## Configuration reference and runnable examples
+1. the [underlying network](#1.-Underlying-network): a base network, or a
+   layer graph built from it (`topology`, `layered`),
+2. the [sign of the leader objective](#2.-Sign-of-the-leader-objective)
+   (`risk`),
+3. the [routing problem of the followers](#3.-Routing-problem-of-the-followers)
+   (`routing`),
+4. the [decision arcs and the budget](#4.-Decision-arcs-and-budget)
+   (`decision_arcs`, `availability_budget_count`).
 
-The [generator reference](../generated/hndp/generators.md) lists every current
-`instance_type`, topology, JSON option, small Julia construction example, and
-saved-instance round trip. It is built directly from the guide beside the code.
+[Network Instance Parameters](../generated/hndp/generators.md) lists all
+parameters and shows how to generate single and multiple instances.
 
-## Instance Types
+## 1. Underlying network
 
-The currently documented variants are:
+### Base networks
 
-- `constrained_shortest_path`: a single-layer graph where all arcs are
-  first-level decision arcs.
-- `single_layer_k_decision_only`: a single-layer alternative where only ``k``
-  sampled arcs are first-level decision arcs; routing costs are not scaled.
-- `layered_*` competition instances: two-layer graphs with a competitor layer
-  and an operator-controlled layer.
-- `single_layer_k_competition`: a single-layer graph where ``k`` sampled arcs
-  are decision arcs and also receive the competition cost scaling.
+The base networks are read from network files in the TNTP format of the
+[TransportationNetworks](https://github.com/bstabler/TransportationNetworks/)
+repository. The following networks are bundled in `examples/data/` and selected
+by name:
 
-Each variant specifies how the abstract objects in the formulation are filled
-with concrete data:
+| `topology` | File |
+|---|---|
+| `"sioux_falls"` | `SF_DNDP_10_base.txt` |
+| `"anaheim"` | `Anaheim_net.tntp` |
+| `"berlin_mitte_center"` | `berlin-mitte-center_net.tntp` |
+| `"friedrichshain_center"` | `friedrichshain-center_net.tntp` |
+| `"ema"` | `EMA_net.tntp` |
 
-- the graph ``G = (V,E)``,
-- the decision set ``A \subseteq E``,
-- the user origins and destinations ``(o_u,d_u)``,
-- follower costs ``c^u_a``,
-- operator-side coefficients ``r^u_a``,
-- optional weights ``w^u_a`` and bounds ``W_u``,
-- construction costs ``p_a`` and optional construction budgets.
+For another network, download its `*_net.tntp` file from the repository and set
+`topology` to the path of the file. Note that only the network topology is
+taken from the file, while all arc parameters (costs, leader costs, weights) and
+the followers' origins and destinations are generated randomly from a seed.
 
-The implementation of these variants is in
-`examples/HNDP/hndp_network_generation.jl`. The generated application instances
-are then translated into JuBiC solver models by
-`examples/HNDP/hndp_model_generation.jl`.
+### Layer graphs
 
-## Constrained Shortest Paths
+As an extension of the base network, a layer graph can be constructed from it.
+A layer graph connects several layers, each a network on (a subset of) the nodes
+of a base network ``(V, E)``, possibly with different properties on each layer,
+for example different costs or modes of transport. Formally, let
+``L`` be a set of layers, and for each layer ``\ell \in L`` let
+``(V^\ell, E^\ell)`` be a network with ``V^\ell \subseteq V``. For each pair of
+layers ``\ell \ne \ell'``, let ``T^{\ell\ell'} \subseteq V^\ell \cap V^{\ell'}``
+be the nodes where followers can transfer from ``\ell`` to ``\ell'``. The layer
+graph ``G = (N, E_L \cup E_T)`` has
 
-In the `constrained_shortest_path` family, ``G`` is one base graph topology.
-The current generator accepts `sioux_falls`, `anaheim`, `berlin_mitte_center`,
-`ema`, and `friedrichshain_center`.
+- the nodes ``N = \{(v, \ell) : \ell \in L,\ v \in V^\ell\}``,
+- the layer arcs ``E_L = \{((v, \ell), (w, \ell)) : \ell \in L,\ (v, w) \in E^\ell\}``,
+- the transfer arcs ``E_T = \{((v, \ell), (v, \ell')) : \ell \ne \ell',\ v \in T^{\ell\ell'}\}``.
 
-The generated data is:
+With `"layered": true`, the generator builds a layer graph with two copies of
+the base network: a competitor layer and an operator layer, with transfers at
+all nodes in both directions. The origins and destinations of the followers lie
+on the competitor layer, and the transfer arcs have zero cost and zero weight.
+All other arc parameters are generated randomly in the same way as for the base
+network. Additionally, the parameter `beta` rescales the follower costs on the
+operator layer to ``\operatorname{round}(\beta c^u_a)``; with ``\beta < 1``, the
+operator layer is on average more attractive than the competitor layer.
 
-- ``A = E``: all arcs of the base graph are first-level decision arcs.
-- ``(o_u,d_u)``: sampled feasible origin-destination pairs.
-- ``c^u_a``: random nonnegative follower costs.
-- ``r^u_a``: random operator-side coefficients.
-- ``w^u_a``: random nonnegative arc weights if `length_constrained = true`.
-- ``p_a``: construction costs sampled from `construction_cost_min` to
-  `construction_cost_max`.
+## 2. Sign of the leader objective
 
-User data can be generated in two modes. With `shared`, all users share the
-same cost, risk, and weight matrices. With `per_user`, each user receives its
-own generated arc data.
+The leader cost ``r^u_a`` of an arc is drawn from ``1, \dots,`` `max_risk`:
 
-If length constraints are enabled, the mathematical parameter ``\alpha`` is
-written as `alpha` in configuration files and benchmark output. For a user with
-shortest possible weight ``W_u^{min}`` and a family-specific upper reference
-value ``W_u^{max}``, the generated bound is
+- **positive** (`"risk": "positive"`): ``r^u_a \ge 0`` is a risk that the
+  leader minimizes, for example in hazmat network design;
+- **negative** (`"risk": "negative"`): ``r^u_a \le 0`` is the leader's profit
+  from a follower using the arc, for example of a network operator.
 
-```math
-W_u =
-\left\lceil
-W_u^{min} + \alpha (W_u^{max} - W_u^{min})
-\right\rceil .
-```
+With `risk_arcs = "decision"`, only the decision arcs have a leader cost (the
+default for layer graphs). With `two_stage = true`, the leader cost equals the
+follower cost.
 
-Thus, ``\alpha = 0`` gives the tightest generated bound and ``\alpha = 1`` gives the
-loosest generated bound used by the generator. If `length_constrained = false`,
-then ``w^u`` and ``W_u`` are not used.
+## 3. Routing problem of the followers
 
-The optional `availability_budget_fraction` is a fraction of the decision arcs
-``A`` that may be selected. It is converted to an integer budget by
+Each follower ``u`` routes from its origin ``o_u`` to its destination ``d_u``
+through the open arcs. The origin-destination pairs are sampled among the pairs
+connected by a directed path; the arc costs are drawn from ``1, \dots,``
+`max_cost`. Two routing problems are supported:
 
-```math
-B = \left\lfloor \texttt{availability\_budget\_fraction} \cdot |A| \right\rfloor .
-```
+- **Shortest path** (`"routing": "shortest_path"`): the follower minimizes its
+  cost ``\sum_a c^u_a y^u_a``.
+- **Constrained shortest path** (`"routing": "constrained_shortest_path"`):
+  additionally, the path weight is bounded, ``\sum_a w^u_a y^u_a \le W_u``. For
+  the shortest possible weight ``W_u^{\min}`` of follower ``u`` and the
+  reference value ``W^{\max} = |V| \cdot \texttt{max\_weight}``, the bound is
 
-If it is omitted, the fraction is treated as `1.0`, so the budget is ``|A|``.
-Alternatively, an integer `availability_budget_count` can be specified directly.
+  ```math
+  W_u = \left\lceil W_u^{\min} + \alpha \, (W^{\max} - W_u^{\min}) \right\rceil ,
+  ```
 
-## Single-Layer `k` Decision-Only
+  so ``\alpha = 0`` (`alpha`) gives the tightest and ``\alpha = 1`` the loosest
+  bound.
 
-`single_layer_k_decision_only` is the single-layer alternative to
-`constrained_shortest_path` where only ``k`` arcs are controllable instead of the
-whole graph. The mode is selected by
-`single_layer_arc_mode = "decision_only"`. The base graph is again used as
-``G``.
+With `user_parameter_mode = "shared"`, all followers share the same costs,
+leader costs, and weights; with `"per_user"`, each follower gets its own.
 
-The generated data is:
+## 4. Decision arcs and budget
 
-- ``A``: ``k`` sampled arcs from ``E``. If ``k > |E|``, all arcs are used.
-- ``(o_u,d_u)``: sampled feasible OD pairs on the base graph.
-- ``c^u_a``: random costs, without ``\beta`` scaling.
-- ``r^u_a``: positive risk coefficients on all arcs.
-- ``w^u_a`` and ``W_u``: generated by the same ``\alpha`` rule when length
-  constraints are enabled.
-- ``p_a``: construction costs on sampled decision arcs.
+Two parameters influence the decision variables of the leader:
 
-Here ``k`` only controls first-level controllability. It does not change the
-cost parameters seen by users. The generator supports different ``\alpha``
-values for this mode in the same way as for `constrained_shortest_path`, as long
-as `length_constrained = true`.
+- **Decision arcs** (`decision_arcs`): the arcs ``A`` for which the leader decides
+  whether they are open. On a base network, these are all arcs or ``k`` arcs
+  picked randomly from the network; on a layer graph, the arcs of the operator
+  layer. Each decision arc has a construction cost ``p_a``, drawn from
+  `construction_cost_min` to `construction_cost_max`.
+- **Budget** (`availability_budget_count` or `availability_budget_fraction`):
+  how many decision arcs the leader may open at most, given directly or as a
+  fraction of the decision arcs,
 
-## Layered Competition
+  ```math
+  B = \left\lfloor \texttt{availability\_budget\_fraction} \cdot |A| \right\rfloor .
+  ```
 
-For topology names starting with `layered_`, ``G`` is built from a base graph by
-creating two copies of it:
-
-- a competitor layer,
-- an operator layer,
-- and transfer arcs between corresponding nodes.
-
-The generated data is:
-
-- ``A``: all arcs inside the operator layer.
-- ``(o_u,d_u)``: sampled feasible OD pairs, placed on the competitor layer.
-- ``c^u_a``: random costs, modified by the layer rules below.
-- ``r^u_a``: random operator-side coefficients, kept only where the operator
-  receives a contribution.
-- ``w^u_a`` and ``W_u``: generated by the same ``\alpha`` rule as above when
-  length constraints are enabled.
-- ``p_a``: construction costs on operator-layer arcs.
-
-The mathematical parameter ``\beta`` is written as `beta` in newer
-configuration files and as `competitor_cost_factor` in older ones. For
-operator-layer decision arcs, costs are scaled by
-
-```math
-c^u_a \leftarrow \operatorname{round}(\beta c^u_a)
-\qquad a \in A .
-```
-
-Values ``\beta < 1`` make the operator-controlled layer cheaper for users.
-Values near ``1`` remove most of that artificial cost advantage.
-
-Transfer arcs between the two layers have zero cost and zero weight in the
-directions used by the generator. Non-operator arcs have zero operator-side
-coefficient. On operator-layer arcs, negative values of ``r^u_a`` represent
-profit earned by the operator when users choose those arcs.
-
-The optional `availability_budget_fraction` is converted into an integer budget
-on the operator-layer decision arcs using the same floor rule described above.
-
-## Single-Layer `k` Competition
-
-For non-layered competition topology names, the generator keeps the original
-base graph as ``G``. The mode `single_layer_k_competition` is selected by
-`single_layer_arc_mode = "competition"`.
-
-The generated data is:
-
-- ``A``: ``k`` sampled arcs from ``E``. The requested value is provided by
-  `decision_arc_count`; if ``k > |E|``, all arcs are used.
-- ``(o_u,d_u)``: sampled feasible OD pairs on the base graph.
-- ``c^u_a``: random costs, with ``c^u_a`` scaled by ``\beta`` for ``a \in A``.
-- ``r^u_a``: nonzero only on sampled decision arcs.
-- ``w^u_a`` and ``W_u``: generated by the same ``\alpha`` rule when length
-  constraints are enabled.
-- ``p_a``: construction costs on sampled decision arcs.
-
-Thus ``k`` controls both the number of arcs in the decision set and the number
-of arcs whose user costs are modified by ``\beta``. In this single-layer
-competition mode, operator-side coefficients are nonzero only on sampled
-decision arcs. The generator supports different ``\alpha`` values for this mode
-as well when `length_constrained = true`; if `length_constrained = false`,
-different `alpha` entries are ignored because no weight bounds are generated.
-
-## Network-Generation Configs
-
-HNDP experiments can be generated from JSON configuration files. The network
-generation config defines the instance variants and parameter grids. The
-pipeline reads this JSON file, expands list-valued fields into a Cartesian
-product, and generates one concrete HNDP instance for each combination.
-
-Solver-specific models are not built at this stage. The generated network data
-is passed to the model-generation step afterwards, where the selected JuBiC
-formulation is constructed.
-
-A minimal layered competition network-generation configuration has the shape:
-
-```json
-{
-  "parameter_seeds": [42],
-  "instances": [
-    {
-      "name": "layered_demo",
-      "instance_type": "competition",
-      "topologies": ["layered_sioux_falls"],
-      "nusers": [100],
-      "length_constrained": [true],
-      "alpha": [1.0],
-      "beta": [1.0, 0.8],
-      "construction_cost_min": 0,
-      "construction_cost_max": 0,
-      "availability_budget_fraction": [0.5]
-    }
-  ]
-}
-```
-
-The full set of supported generation fields is documented in
-`examples/HNDP/NETWORK_GENERATION.md`.
-
-## Multimodal network design
-
-The multimodal generators model travelers choosing between car, public
-transport, and, in one variant, bicycle routes. They start from a bundled road
-network such as Sioux Falls. Road links, distances, and capacities provide the
-base data; configurable speeds and capacity adjustments determine travel costs.
-Public-transport services are generated between selected stations, with travel
-times based on shortest car routes and a configurable time advantage.
-
-Each traveler has an origin and destination on the car layer and chooses a
-minimum-cost route through the available network. Transfers at stations allow a
-route to combine modes. The operator chooses which facilities or services to
-make available, balancing investment costs against the benefits of their use.
-The generated travelers have no additional path-weight bound.
-
-### Bicycle station design: `multimodal_bike`
-
-This variant has three graph layers: car, public transport, and bicycle. The car
-and bicycle layers follow the input road topology. The public-transport layer
-connects the selected stations and remains available throughout optimization.
-
-The operator decides which bicycle stations to open. Each candidate station is
-represented by two transfer arcs, one entering and one leaving the bicycle
-layer. These arcs form a decision group and must be opened or closed together.
-The station budget limits the number of open stations, rather than counting
-each transfer direction separately. Use `station_limit` to set the number of
-candidates and `station_budget` to limit how many can open.
-
-### Transit network expansion: `multimodal_expansion`
-
-This variant has two layers: car and public transport. Services between the
-existing stations form the fixed transit network. The generator also selects
-additional candidate stations and creates directed candidate services whose
-endpoints include at least one of those new stations.
-
-The operator chooses which candidate services to add. Transfers between the car
-and transit layers are fixed at all selected stations; the decisions concern
-transit services, not road links or station openings. Use `station_limit` for the
-existing stations, `expansion_station_count` for the additional stations, and
-`arc_budget` to limit the number of services selected.
-
-### Run the small examples
-
-The [multimodal configuration](../generated/hndp/multimodal_example.json)
-contains one bicycle-station instance and one transit-expansion instance,
-together with a strong-duality formulation and Gurobi solver settings. From the
-repository root, run:
-
-```sh
-julia --project=. --threads=2 examples/HNDP/run_hndp_manifest.jl examples/HNDP/multimodal_example.json tmp_compare/hndp_multimodal_example
-```
-
-Add `--dry-run` to construct and count the instances without solving. Solving
-requires a working Gurobi installation and license. The
-[generator reference](../generated/hndp/generators.md) gives the cost formulas
-and additional configuration options; the [experiment runner](../networks/benchmarks.md)
-describes the output files.
-
-## Saving generated instances
-
-`write_hndp_generated_networks` saves an instance as `instance.json`, and
-`read_hndp_instance` loads it for reuse with another formulation. The JSON
-preserves the graph, traveler data, investment costs, decision groups, and
-budgets. See the [save/reload example](../generated/hndp/generators.md) to keep
-instance construction separate from optimization.
+The bilevel formulations of an instance are built as described in
+[Models and Formulations](solvers.md).
