@@ -1,8 +1,13 @@
 # Changelog
 
-## 0.7.0 (Released)
+## 0.7.1
 
-Version 0.7.0 is the current state of the code base.
+- **Interface:** `to_bileveljump(model)` converts a `JuBiCModel` into a
+  `BilevelJuMP.BilevelModel` and returns a map (`BilevelJuMPMap`) from the
+  model's variables and constraints to the converted ones, so BilevelJuMP's
+  functions can be used on the model.
+
+## 0.7.0 (Released)
 
 ### Major changes
 

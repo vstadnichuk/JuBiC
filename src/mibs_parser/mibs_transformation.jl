@@ -181,9 +181,8 @@ function _create_variable!(model, var)
                 expr = sum(coef * vars_ref[var] for (var, coef) in constraint_object(con).func.terms)
                 rhs = get_rhs(con)
 
-                if op == 'E'  # handle equality constraints by adding two inequalities
-                    @constraint(model, expr <= rhs)
-                    @constraint(model, expr >= rhs)
+                if op == 'E'
+                    @constraint(model, expr == rhs)
                 elseif op == 'L'
                     @constraint(model, expr <= rhs)
                 elseif op == 'G'

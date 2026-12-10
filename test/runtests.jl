@@ -33,6 +33,7 @@ const TESTS = [
     (group="interface", key="mapping", title="Parameter and result mapping", requires=nothing),
     (group="interface", key="custom_subsolver", title="Custom subsolvers", requires=nothing),
     (group="interface", key="io", title="Input and output", requires=nothing),
+    (group="interface", key="bileveljump", title="Conversion to BilevelJuMP", requires=nothing),
     (group="benchmark", key="experiments", title="Experiments", requires=nothing),
     (group="networks", key="generator", title="Network instance generator", requires=nothing),
     (group="networks", key="arc_model", title="Arc formulation", requires=nothing),

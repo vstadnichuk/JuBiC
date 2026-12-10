@@ -1,7 +1,7 @@
 name = "JuBiC"
 uuid = "b2378644-93ab-4895-bfa6-88c40df57042"
 authors = ["Vladimir Stadnichuk <vladimir.stadnichuk@om.rwth-aachen.de>", "Cedrick Wieber <cedrick.wieber@rwth-aachen.de>"]
-version = "0.7.0"
+version = "0.7.1"
 
 [deps]
 BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"

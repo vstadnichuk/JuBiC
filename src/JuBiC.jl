@@ -39,6 +39,7 @@ include("solvers/sub_solvers/a_star_search.jl")
 include("interface/model.jl")
 include("interface/solvers.jl")
 include("interface/compatibility.jl")
+include("interface/bileveljump.jl")
 include("interface/compile.jl")
 include("interface/optimize.jl")
 include("interface/io.jl")
@@ -65,6 +66,7 @@ export AbstractJuBiCSolver, GBC, BlC, MibS, StrongDuality, OutputOptions, solver
 export check_compatibility, CompatibilityReport, CompatibilityIssue, CompatibilityStatus, COMPATIBLE, COMPATIBLE_WITH_WARNINGS, INCOMPATIBLE
 export JuBiCResult, compatibility_report, solver_statistics
 export read_bobilib, write_bobilib
+export to_bileveljump, BilevelJuMPMap, linking_constraint
 export run_experiments
 export create_folder_if_not_exists, init_logging_folder, print_stats_to_csv, stats_to_dataframe, collect_all_keys, repo_root_path, scoped_local_tempdir, repo_local_tempdir
 

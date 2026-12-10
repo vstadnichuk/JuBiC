@@ -71,12 +71,12 @@ originally developed. Overall, it has the following structure:
 
 ## Installation
 
-Install the development version of JuBiC from GitHub:
+Install JuBiC from GitHub:
 
 ```julia-repl
 julia> import Pkg
 
-julia> Pkg.add(url="https://github.com/vstadnichuk/JuBiC", rev="interface")
+julia> Pkg.add(url="https://github.com/vstadnichuk/JuBiC")
 ```
 
 JuBiC's solvers use [Gurobi](https://www.gurobi.com/) for all MIPs and LPs, so

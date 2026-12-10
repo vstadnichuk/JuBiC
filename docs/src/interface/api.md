@@ -76,6 +76,14 @@ write_bobilib
 JuMP.variable_by_name(::JuBiCModel, ::AbstractString)
 ```
 
+## Conversion to BilevelJuMP
+
+```@docs
+to_bileveljump
+BilevelJuMPMap
+linking_constraint
+```
+
 ## Batch experiments
 
 ```@docs

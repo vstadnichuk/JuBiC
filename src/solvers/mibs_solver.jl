@@ -78,7 +78,7 @@ function _solve_with_MibS_param_file_runner(model::BilevelJuMP.BilevelModel, par
         end
 
         MOI.write_to_file(new_model, mps_filename)
-        BilevelJuMP._write_auxillary_file(
+        _write_mibs_aux_file(
             new_model,
             variables,
             objective,
@@ -123,6 +123,53 @@ function _solve_with_MibS_param_file_runner(model::BilevelJuMP.BilevelModel, par
     finally
         rm(path; force=true, recursive=true)
     end
+end
+
+"""
+    _mps_row_index(model::MOI.FileFormats.MPS.Model) -> Dict
+
+0-based row index of every linear constraint in the MPS file that
+MathOptInterface writes for `model`: first all `<=` rows, then `>=`, `==` and
+interval rows. BilevelJuMP 0.6 numbers `>=` rows before `<=` rows, which marks
+the wrong rows as lower-level rows when a model has both.
+"""
+function _mps_row_index(model::MOI.FileFormats.MPS.Model)
+    index = Dict{MOI.ConstraintIndex,Int}()
+    for S in (MOI.LessThan{Float64}, MOI.GreaterThan{Float64}, MOI.EqualTo{Float64}, MOI.Interval{Float64})
+        for ci in MOI.get(model, MOI.ListOfConstraintIndices{MOI.ScalarAffineFunction{Float64},S}())
+            index[ci] = length(index)
+        end
+    end
+    return index
+end
+
+"""
+Write the MibS auxiliary file of `new_model` (as `BilevelJuMP._write_auxillary_file`,
+with the row numbering of `_mps_row_index`).
+"""
+function _write_mibs_aux_file(
+    new_model::MOI.FileFormats.MPS.Model,
+    lower_variables::Vector{MOI.VariableIndex},
+    lower_objective::MOI.ScalarAffineFunction,
+    lower_constraints::Vector{MOI.ConstraintIndex},
+    lower_sense::MOI.OptimizationSense,
+    aux_filename::String,
+)
+    rows = _mps_row_index(new_model)
+    cols = Dict(x => i - 1 for (i, x) in enumerate(MOI.get(new_model, MOI.ListOfVariableIndices())))
+    obj_coefficients = Dict{MOI.VariableIndex,Float64}(x => 0.0 for x in lower_variables)
+    for term in lower_objective.terms
+        haskey(obj_coefficients, term.variable) && (obj_coefficients[term.variable] += term.coefficient)
+    end
+    open(aux_filename, "w") do io
+        println(io, "N $(length(lower_variables))")
+        println(io, "M $(length(lower_constraints))")
+        foreach(x -> println(io, "LC $(cols[x])"), lower_variables)
+        foreach(c -> println(io, "LR $(rows[c])"), lower_constraints)
+        foreach(x -> println(io, "LO $(obj_coefficients[x])"), lower_variables)
+        println(io, "OS ", lower_sense == MOI.MAX_SENSE ? -1 : 1)
+    end
+    return nothing
 end
 
 function _validate_mibs_model_is_mip_mip(model::BilevelJuMP.BilevelModel)

@@ -522,7 +522,7 @@ function _solve_mip(sol::SubSolverMiBS, printlog::Bool, time_limit::Real)
             BilevelJuMP._build_single_model(sol.bi_model, true)
         _initialize_name_maps!(sol)
         MOI.write_to_file(new_model, mps_filename)
-        BilevelJuMP._write_auxillary_file(
+        _write_mibs_aux_file(
             new_model,
             variables,
             objective,

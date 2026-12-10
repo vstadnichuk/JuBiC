@@ -52,6 +52,9 @@ individual hotfixes.
 ## Interface
 
 - [ ] Importer for existing `BilevelJuMP.BilevelModel`s (automatic follower detection).
+- [x] Export to `BilevelJuMP.BilevelModel` (`to_bileveljump`).
+- [ ] Report the MibS aux row numbering (`>=` before `<=`, while MOI's MPS writer lists `<=` first)
+  upstream to BilevelJuMP.
 - [x] Reading and writing BOBILib (MPS/AUX) files for a `JuBiCModel` (`read_bobilib`, `write_bobilib`).
 - [ ] `read_bobilib`: split a lower level whose constraints decompose into independent blocks into
   several followers; read a `@OBJSENSE` entry of AUX files (currently minimization is assumed);
@@ -90,4 +93,4 @@ individual hotfixes.
 - [ ] Move source files into the block structure (Core, AddOn, Interface, Benchmark, Networks).
 - [ ] Build the Benchmark runner on the Interface solver registry (`solver_from_config`).
 - [ ] Rewrite the HNDP builders on top of the Interface (`Networks.build_model`).
-- [ ] Before merging: switch the install instructions in the docs from `rev="interface"` to the release branch.
+- [x] Before merging: switch the install instructions in the docs from `rev="interface"` to the release branch.

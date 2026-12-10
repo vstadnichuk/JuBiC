@@ -523,14 +523,9 @@ end
 """A `SubSolverMiBS` for follower `f`: the follower in the lower level, r in the upper level."""
 function _mibs_follower(f::FollowerData, r::AffExpr, optimizer; all_resources=nothing)
     bm = BilevelJuMP.BilevelModel(optimizer)
-    vmap = Dict{VariableRef,Any}()
-    for var in all_variables(f.model)
-        vmap[var] = _create_variable!(Lower(bm), var)
-    end
-    _add_constraints!(Lower(bm), f.model, vmap)
-    remap(expr) = JuMP.constant(expr) + sum((coef * vmap[var] for (var, coef) in expr.terms); init=0.0)
-    r_bm = remap(r)
-    c_bm = remap(_follower_objective(f))
+    vmap = _add_bilevel_block!(Lower(bm), f.model, BilevelJuMPMap()).variables
+    r_bm = _remap_bilevel(r, vmap)
+    c_bm = _remap_bilevel(_follower_objective(f), vmap)
     @objective(Upper(bm), Min, r_bm)
     @objective(Lower(bm), Min, c_bm)
     set_silent(bm)
@@ -571,39 +566,15 @@ function compile(m::JuBiCModel, s::StrongDuality, report::CompatibilityReport, w
 end
 
 """
-MibS gets the model as written: the leader and the coupling constraints in the
-upper level, all followers (merged) in the lower level, linking constraints
-`y <= x` and general linking constraints as lower-level constraints.
+MibS gets the model as written (see `to_bileveljump`). The upper objective is
+minimized without its constant, which MibS ignores and which is added back
+afterwards.
 """
 function compile(m::JuBiCModel, s::MibS, report::CompatibilityReport, wrapper::SolverWrapper)
-    bm = BilevelJuMP.BilevelModel()
-    vmap = Dict{VariableRef,Any}()
-    for var in all_variables(m.leader)
-        vmap[var] = _create_variable!(Upper(bm), var)
-    end
-    _add_constraints!(Upper(bm), m.leader, vmap)
-    remap(expr) = JuMP.constant(expr) + sum((coef * vmap[var] for (var, coef) in expr.terms); init=0.0)
-    for f in m.followers
-        for var in all_variables(f.model)
-            vmap[var] = _create_variable!(Lower(bm), var)
-        end
-        _add_constraints!(Lower(bm), f.model, vmap)
-        for a in f.resources
-            y, x = f.links[a]
-            @constraint(Lower(bm), vmap[y] <= vmap[x])
-        end
-        for (_, func, sense) in f.general_links
-            _add_sense_constraint!(Lower(bm), remap(func), sense)
-        end
-    end
-    for (_, func, sense) in m.couplings       # coupling constraints in the upper level
-        _add_sense_constraint!(Upper(bm), remap(func), sense)
-    end
-    leader_obj, r_terms = _split_upper_objective(m)
-    upper = remap(leader_obj) + sum((remap(r) for r in values(r_terms)); init=0.0)
-    @objective(Upper(bm), Min, upper)
-    @objective(Lower(bm), Min, sum((remap(_follower_objective(f)) for f in m.followers); init=0.0))
-    # MibS ignores objective constants, so they are added back afterwards.
-    offset = JuMP.constant(leader_obj) + sum(JuMP.constant(r) for r in values(r_terms); init=0.0)
+    bm, refs = to_bileveljump(m)
+    upper = _remap_bilevel(_objective_sign(m) * m.upper_objective, refs.variables)
+    offset = JuMP.constant(upper)
+    upper.constant = 0.0
+    JuMP.set_objective(Upper(bm), MOI.MIN_SENSE, upper)
     return CompiledModel(Instance(MibSMaster(bm), nothing), Dict{VariableRef,VariableRef}(), offset)
 end

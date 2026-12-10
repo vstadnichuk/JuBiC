@@ -60,6 +60,7 @@ makedocs(
                 "Solving and Results" => "interface/results.md",
             ],
             "File Input and Output" => "interface/io.md",
+            "Conversion to BilevelJuMP" => "interface/bileveljump.md",
             "Running Large-Scale Experiments" => "interface/experiments.md",
             "API Reference" => "interface/api.md",
         ],

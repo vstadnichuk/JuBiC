@@ -7,8 +7,7 @@ function test_mibs_direct()
     @variable(Upper(model), x[1:2], Bin)
     @variable(Lower(model), y[1:2], Bin)
     @constraint(Lower(model), [a in 1:2], y[a] <= x[a])
-    @constraint(Lower(model), y[1] >= 1)    # MibS does not accept the equality y1 == 1
-    @constraint(Lower(model), y[1] <= 1)
+    @constraint(Lower(model), y[1] == 1)
     @objective(Upper(model), Min, x[1] - x[2] + 10 * y[2])
     @objective(Lower(model), Min, -y[1] - y[2])
 
@@ -52,7 +51,34 @@ function test_mibs_coupling()
     @test isapprox(objective_value(model), 8.0; atol=GBC_TEST_OBJ_ATOL)
 end
 
+"""
+Follower rows with `<=`, `>=` and `==`: MibS and GBC find the same optimum.
+
+The leader opens facilities x, the follower chooses two open ones (`==`), at
+least one of facilities 1 and 2 (`>=`) and at most one of facilities 2 and 3 (`<=`),
+at minimum cost.
+"""
+function test_mibs_mixed_rows()
+    model = JuBiCModel()
+    A = 1:4
+    @variable(Upper(model), x[A], Bin)
+    @constraint(Upper(model), sum(x) <= 3)
+    F = Follower(model, "f")
+    @variable(F, y[A], Bin)
+    @constraint(F, sum(y) == 2)
+    @constraint(F, y[1] + y[2] >= 1)
+    @constraint(F, y[2] + y[3] <= 1)
+    @objective(F, Min, 4y[1] + y[2] + 2y[3] + 3y[4])
+    @linking(F, [a in A], y[a] <= x[a])
+    @objective(Upper(model), Min, sum(x) + 6y[1] + 5y[2] + y[3] + 2y[4])
+    @test optimize!(model, GBC(time_limit=60.0, integer_objective=true)).status == MOI.OPTIMAL
+    gbc = objective_value(model)
+    @test optimize!(model, MibS(time_limit=60.0)).status == MOI.OPTIMAL
+    @test isapprox(objective_value(model), gbc; atol=GBC_TEST_OBJ_ATOL)
+end
+
 @testset "MibS directly" begin test_mibs_direct() end
+@testset "MibS with <=, >= and == follower rows" begin test_mibs_mixed_rows() end
 @testset "MibS with coupling constraints" begin test_mibs_coupling() end
 @testset "MibS with integer linking" begin test_mibs_integer_linking() end
 @testset "MibS with general linking constraints" begin test_mibs_general_linking() end
