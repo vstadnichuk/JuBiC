@@ -43,6 +43,32 @@ individual hotfixes.
   which the HNDP tests use.
   Reproduction, trace and fix suggestions:
   [docs/design/gbc_cut_constant_note.md](docs/design/gbc_cut_constant_note.md).
+- [ ] **GBC: absolute violation tolerance at connector scale 1e13 yields invalid cuts.**
+  When `g` sits at `infinity = 1e9`, `s` and `k` reach about 1e13. The pricing test
+  `!(sval < opt_obj + 1e-3)` in `separation!` (`src/solvers/sub_solvers/sub_solver_mip.jl`)
+  then flags `sval == opt_obj` as violated, because 1e-3 is below the double spacing at that
+  magnitude. The repeated cut triggers the duplicate-cut fallback in `iterate_subsolver`
+  (`connector_lp.jl`), which sets `g_override = g + δg` (δg ≈ 1e5 from the 1e-4 subsolver gap).
+  `build_opt_cut` then computes `s − optL2·g` with the old `s` and the new `g`, so the constant
+  is off by `δg·|optL2|`.
+  - Reproduction: BOBILib `imkp/pet2.dat-0` (optimum 25295). GBC ends `NUMERICAL_ERROR` with
+    objective 8.5e9 in under 1 s; the invalid cut has constant −8.5e9.
+  - Same cause on pet2.dat-50, weing2.dat-50, weing5.dat-50 and `inter-kp/K5020W09.KNP`, which
+    report objectives of 0 or about 9e9.
+  - Check: a tolerance of `max(1e-3, 1e-9·|sval|)` removes all duplicate-cut fallbacks. pet2.dat-0
+    and pet2.dat-50 then solve to the BOBILib optimum; the other instances time out.
+  - Fix options: relative tolerances in all comparisons of `s` with the subproblem value;
+    a constant consistent with `g_override` (or dropping that cut); a normalized connector LP or
+    smaller `infinity`.
+  - Trace and scripts: `Documents/interdiction-experiments/DEBUG_pet2.md` (outside the repo).
+- [ ] **GBC: Pareto connector LP infeasible on interdiction instances.** On BOBILib assignment
+  interdiction (2AP05-1) and on non-zero-sum network interdiction instances, the Pareto step
+  becomes infeasible (`phase=pareto_lp_solve`). The fallback keeps the pre-Pareto cut and sets
+  `GBCStatus = Numerics`, although the returned leader decision is optimal. The reported
+  objective is off by 1e-4, possibly the same issue as the snapped constant above.
+- [ ] GBC objective after `TIME_LIMIT` or `NUMERICAL_ERROR`: `objective_value` is the master value,
+  which can be far from the value of the returned leader decision (clique interdiction: reported 0,
+  decision worth 3, optimum 2). Report it as a bound, or evaluate the returned decision.
 - [ ] Hard-coded tolerances in subsolvers and connector LPs (e.g. `obj_tolerance`,
   `var_non_zero_tolerance`, `num_tol` in `_adjust_optcut_constant`) should become
   documented solver parameters or shared constants.
