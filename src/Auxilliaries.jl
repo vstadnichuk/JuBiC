@@ -160,19 +160,19 @@ function print_solution_to_file(mobj, xvars, params::SolverParam)
 end
 
 
-function round_master_solution(msol::Dict)
-    # round values in the master solution mapping to 0 or 1. Creates new dict that is returned
-    # TODO: nach Auxiliaries.jl verschieben?
-    nsol = Dict{Any,Int}()
+"""
+    round_master_solution(msol)
 
+Round the values of the linking variables in `msol` to 0 or 1 in place and return `msol`.
+"""
+function round_master_solution(msol::Dict)
     for (a, sol) in msol
         if !(sol >= -0.000001 && sol <= 1.00001)
             error("The value of linking variable for $a is not binary but $sol")
         end
-        nsol[a] = (sol > 0.5) ? 1 : 0
+        msol[a] = (sol > 0.5) ? one(sol) : zero(sol)
     end
-
-    return nsol
+    return msol
 end
 
 function _base_optimization_status_label(status)

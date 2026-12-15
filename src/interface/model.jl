@@ -42,12 +42,13 @@ mutable struct FollowerData
     bilevel_subsolver::Union{Nothing,Function}
     big_m::Union{Nothing,Function}
     general_links::Vector{Tuple{Any,AffExpr,Symbol}}  # (resource key, func, sense) of general linking constraints func <op> 0, as written
+    subsolver_zero_leader_weight::Bool  # the custom subsolver answers queries with leader_weight = 0
 end
 
 FollowerData(name::String) = FollowerData(
     name, JuMP.Model(), MOI.MIN_SENSE, zero(AffExpr), false, Any[],
     Dict{Any,Tuple{VariableRef,VariableRef}}(), nothing, nothing, nothing,
-    Tuple{Any,AffExpr,Symbol}[],
+    Tuple{Any,AffExpr,Symbol}[], true,
 )
 
 """
@@ -494,16 +495,22 @@ function set_big_m(m::JuBiCModel, big_m::Function)
 end
 
 """
-    set_subsolver(F::FollowerView, solve::Function)
+    set_subsolver(F::FollowerView, solve::Function; zero_leader_weight::Bool = true)
 
 Replace the solution of follower `F`'s JuMP model by a custom function
 `solve(q::FollowerQuery) -> FollowerResponse` (see `FollowerQuery`). It is used
 by `GBC` and by `BlC` with user big-M. The follower's JuMP model (if any) is
 still used for the master relaxation (`GBC(partial_decomposition = true)`),
 for the high-point relaxation of `BlC`, and by `MibS`.
+
+GBC's separation queries have `leader_weight` 1 (optimality cuts) or 0
+(feasibility cuts). If `solve` cannot answer `leader_weight = 0`, pass
+`zero_leader_weight = false`; GBC then computes feasibility cuts from a bounded
+connector LP with `leader_weight = 1`.
 """
-function set_subsolver(F::FollowerView, solve::Function)
+function set_subsolver(F::FollowerView, solve::Function; zero_leader_weight::Bool=true)
     F.data.subsolver = solve
+    F.data.subsolver_zero_leader_weight = zero_leader_weight
     return nothing
 end
 

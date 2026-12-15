@@ -73,7 +73,7 @@ function build_hndp_model(hndp::HNDPwC; formulation::Symbol = :arc, availability
     end
     if subsolver == :astar
         for (k, user) in enumerate(hndp.users)
-            set_subsolver(Follower(model, hndp_follower_name(k)), hndp_astar_subsolver(user, hndp))
+            set_subsolver(Follower(model, hndp_follower_name(k)), hndp_astar_subsolver(user, hndp); zero_leader_weight = false)
         end
     elseif subsolver != :jump
         throw(ArgumentError("Unknown subsolver $(subsolver). Supported: :jump, :astar."))
@@ -162,6 +162,8 @@ queries of GBC and BlC:
 - `α = 0, β = 1, k = 0`: a path of minimal risk,
 - `β = 1`: a path minimizing `α c + r + k` (GBC separation).
 
+It does not answer GBC's feasibility-cut queries (`β = 0`, `k ≠ 0`): set it with
+`set_subsolver(F, hndp_astar_subsolver(user, hndp); zero_leader_weight = false)`.
 Throws an `ArgumentError` if an arc cost of the query is negative.
 """
 function hndp_astar_subsolver(user::User, hndp::HNDPwC)

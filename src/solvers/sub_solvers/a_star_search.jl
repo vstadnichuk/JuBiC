@@ -311,7 +311,9 @@ function name(ss::AStarSolver)
     return ss.name
 end
 
-function separation!(sol::AStarSolver, sval, gvals, kvals::Dict, param::SolverParam, time_limit)
+function separation!(sol::AStarSolver, sval, gvals, leader_weight, kvals::Dict, param::SolverParam, time_limit)
+    # the connector-based cost of the A* structures always contains the leader term
+    leader_weight == 1 || throw(ArgumentError("The A* subsolver $(sol.name) supports only leader_weight = 1 in separation!, not $(leader_weight)."))
     # solve with A*-search
     cs = CostStructure(CONNECTOR_BASED, sval, gvals, kvals)
     xvalsd = Dict(a => 1 for a in sol.A)  # in separation, we have all resources but they may cost money
@@ -345,6 +347,8 @@ function separation!(sol::AStarSolver, sval, gvals, kvals::Dict, param::SolverPa
         risk = path_risk(rpath, sol)
         cost = path_cost_subs(rpath, sol)
         @debug "We found a violated=$(is_violated) constraint in sub_problem $(sol.name) A*-search because sval = $sval and rpvalue=$(rpvalue)"
+        risk = _round_integer_objective_if_close(risk, param, sol.name, "leader value of the pricing solution")
+        cost = _round_integer_objective_if_close(cost, param, sol.name, "follower value of the pricing solution")
         return SubSolution(is_violated, risk, cost, rpvalue, rip)
     end
 end

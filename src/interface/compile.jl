@@ -330,6 +330,7 @@ function _direct_linking_model(m::JuBiCModel)
         merge!(vmap, Dict(v => follower_ref[v] for v in all_variables(f.model)))
         g.objective_sense, g.objective, g.has_objective = f.objective_sense, _remap(f.objective, vmap), f.has_objective
         g.subsolver, g.bilevel_subsolver, g.big_m = f.subsolver, f.bilevel_subsolver, f.big_m
+        g.subsolver_zero_leader_weight = f.subsolver_zero_leader_weight
         push!(t.followers, g)
         for a in f.resources
             y, x = f.links[a]
@@ -389,12 +390,12 @@ function compile(m::JuBiCModel, s::GBC, report::CompatibilityReport, wrapper::So
             # Bilevel separation through the custom bilevel subsolver; single-level
             # queries through the custom subsolver or the follower's JuMP model.
             single = isnothing(f.subsolver) ? _jump_follower_oracle(f, r_terms[f.name], optimizer) : f.subsolver
-            push!(subs, SubSolverOracle(f.name, _narrow(f.resources), single, f.bilevel_subsolver))
+            push!(subs, SubSolverOracle(f.name, _narrow(f.resources), single, f.bilevel_subsolver; zero_leader_weight=f.subsolver_zero_leader_weight))
         elseif isnothing(f.subsolver)
             fm, fA, y, r, c = _copy_follower(f, r_terms[f.name], optimizer)
             push!(subs, SubSolverJuMP(f.name, fm, fA, y, r, c))
         else
-            push!(subs, SubSolverOracle(f.name, _narrow(f.resources), f.subsolver))
+            push!(subs, SubSolverOracle(f.name, _narrow(f.resources), f.subsolver; zero_leader_weight=f.subsolver_zero_leader_weight))
         end
     end
 
@@ -468,7 +469,7 @@ function compile(m::JuBiCModel, s::BlC, report::CompatibilityReport, wrapper::So
             if isnothing(f.subsolver)
                 push!(subs, SubSolverJuMP(f.name, padded_jump(f)...))
             else
-                push!(subs, SubSolverOracle(f.name, A, _pad_oracle(f.subsolver, own(f))))
+                push!(subs, SubSolverOracle(f.name, A, _pad_oracle(f.subsolver, own(f)); zero_leader_weight=f.subsolver_zero_leader_weight))
             end
         end
         master = BlCMaster(hpr, A, link, _master_big_m(m), names, c_terms)
@@ -476,7 +477,7 @@ function compile(m::JuBiCModel, s::BlC, report::CompatibilityReport, wrapper::So
         for f in m.followers
             choice = report.decisions[Symbol("bilevel_subsolver_", f.name)]
             if choice == :custom
-                push!(subs, SubSolverOracle(f.name, A, _pad_oracle(f.subsolver, own(f)), _pad_oracle(f.bilevel_subsolver, own(f))))
+                push!(subs, SubSolverOracle(f.name, A, _pad_oracle(f.subsolver, own(f)), _pad_oracle(f.bilevel_subsolver, own(f)); zero_leader_weight=f.subsolver_zero_leader_weight))
             elseif choice == :jump
                 big_m = _PaddedBigM(_big_m_function(m, f), Set{Any}(f.resources))
                 push!(subs, SubSolverBlCJuMP(f.name, padded_jump(f)..., big_m))

@@ -8,7 +8,7 @@ struct ConSubsolCut
 end
 
 function Base.:(==)(scs1::ConSubsolCut, scs2::ConSubsolCut)
-    if scs1.objL2 == scs2.objL2 && scs1.objL1 == scs2.objL1
+    if _same_objective_value(scs1.objL2, scs2.objL2) && _same_objective_value(scs1.objL1, scs2.objL1)
         for r1 in scs1.res
             if !(r1 in scs2.res)
                 return false
@@ -25,9 +25,28 @@ function Base.:(==)(scs1::ConSubsolCut, scs2::ConSubsolCut)
 end
 
 """
-The LP Benders solver for a single sub_problem. 
+    AbstractConnectorLP{T}
+
+The connector LP of one follower: the Benders subproblem of the generalized Benders cuts.
+For a master solution x̄ with follower optimum p̄ (cost c̄), the connector LP is
+
+    max s - Σ_a x̄_a k_a - c̄ g   s.t.  s - Σ_{a ∈ E_p} k_a - c_p g ≤ γ_p  for all follower solutions p,  k, g ≥ 0,
+
+and its Dantzig-Wolfe primal is
+
+    min Σ_p γ_p f_p   s.t.  Σ_p f_p = 1 [s],  Σ_{p ∋ a} f_p ≤ x̄_a [k_a],  Σ_p c_p f_p ≤ c̄ [g],  f ≥ 0.
+
+`ConnectorLP` (alias `ConnectorLPDual`) solves the first LP with row generation,
+`ConnectorLPPrimal` the second with column generation; both price with `separation!`.
+Both keep the found follower solutions in `my_subsolutions` and store the current dual
+point `(s, k, g)` in `numeric_state[:point]`, from which the cuts are built.
 """
-struct ConnectorLP{T}
+abstract type AbstractConnectorLP{T} end
+
+"""
+The connector LP of one follower, solved as the dual LP in `(s, k, g)` with row generation.
+"""
+struct ConnectorLP{T} <: AbstractConnectorLP{T}
     lp::Model  # The lp model. Variables should be registered as :s, :k[A], :g
     A::Vector{T}  # Iterable of resources
     link_vars::Dict{T,VariableRef}  # The linking variables (from master) as dict. Keys=A
@@ -41,29 +60,101 @@ struct ConnectorLP{T}
     numeric_state::Dict{Symbol,Any}  # stores temporary numerical diagnostics/overrides for the current connector solve
 end
 
-function name(clp::ConnectorLP)
+const ConnectorLPDual = ConnectorLP
+
+"""
+The connector LP of one follower, solved as the restricted Dantzig-Wolfe primal with
+column generation. The cut coefficients `(s, k, g)` are the duals of the rows `conv`,
+`res` and `cost`. The columns `mu` and `w` are fixed to zero except in the Pareto
+phase (`mu`, homogenization of the dualized Pareto LP) and in phase 1 of a
+feasibility cut (`w`, artificial column of the convexity row).
+"""
+struct ConnectorLPPrimal{T} <: AbstractConnectorLP{T}
+    lp::Model
+    A::Vector{T}
+    link_vars::Dict{T,VariableRef}
+    sub_solver::SubSolver
+    lower_bound_obj_contribution::Number
+    blc_cut_generator::Union{ConnectorLP_BlC,Nothing}
+    my_subsolutions::AbstractVector{ConSubsolCut}
+    g_round_digits::Int
+    numeric_state::Dict{Symbol,Any}
+
+    columns::Vector{VariableRef}  # columns[i] belongs to my_subsolutions[i]
+    conv::ConstraintRef
+    res::Dict{T,ConstraintRef}
+    cost::ConstraintRef
+    mu::VariableRef
+    w::VariableRef
+end
+
+function name(clp::AbstractConnectorLP)
     return name(clp.sub_solver)
 end
 
-function _reset_numeric_state!(subLP::ConnectorLP)
+function _reset_numeric_state!(subLP::AbstractConnectorLP)
     empty!(subLP.numeric_state)
     return nothing
 end
 
-function _connector_solution_snapshot(subLP::ConnectorLP)
-    return Dict{Symbol,Any}(
+"""
+    _current_point(subLP)
+
+The dual point `(s, k, g)` of the last connector solve as a `Dict` with keys `:s`, `:g`, `:k`
+(`:k` maps resources to values). For an unbounded dual LP, it is the ray scaled to `s = 1`.
+"""
+function _current_point(subLP::AbstractConnectorLP)
+    point = get(subLP.numeric_state, :point, nothing)
+    isnothing(point) && _store_point!(subLP)
+    return subLP.numeric_state[:point]
+end
+
+_point_s(subLP::AbstractConnectorLP) = _current_point(subLP)[:s]
+_point_g(subLP::AbstractConnectorLP) = _current_point(subLP)[:g]
+_point_k(subLP::AbstractConnectorLP) = _current_point(subLP)[:k]
+
+function _store_point!(subLP::ConnectorLP)
+    if get(subLP.numeric_state, :ray, false)
+        sval = Float64(value(subLP.lp[:s]))
+        sval > 0 || throw(NumericalIssueException(
+            "The unbounded ray of ConnectorLP $(name(subLP)) has s=$(sval) <= 0.",
+            "Terminate_Numerics",
+        ))
+        subLP.numeric_state[:point] = Dict{Symbol,Any}(
+            :s => 1.0,
+            :g => max(0.0, Float64(value(subLP.lp[:g]))) / sval,
+            :k => Dict(a => max(0.0, Float64(value(subLP.lp[:k][a]))) / sval for a in subLP.A),
+        )
+        return nothing
+    end
+    subLP.numeric_state[:point] = Dict{Symbol,Any}(
         :s => Float64(value(subLP.lp[:s])),
         :g => Float64(value(subLP.lp[:g])),
         :k => Dict(a => Float64(value(subLP.lp[:k][a])) for a in subLP.A),
     )
+    return nothing
 end
 
-function _snapshot_s(subLP::ConnectorLP)
+function _store_point!(subLP::ConnectorLPPrimal)
+    subLP.numeric_state[:point] = Dict{Symbol,Any}(
+        :s => Float64(dual(subLP.conv)),
+        :g => max(0.0, -Float64(dual(subLP.cost))),
+        :k => Dict(a => max(0.0, -Float64(dual(subLP.res[a]))) for a in subLP.A),
+    )
+    return nothing
+end
+
+function _connector_solution_snapshot(subLP::AbstractConnectorLP)
+    point = _current_point(subLP)
+    return Dict{Symbol,Any}(:s => point[:s], :g => point[:g], :k => copy(point[:k]))
+end
+
+function _snapshot_s(subLP::AbstractConnectorLP)
     snapshot = get(subLP.numeric_state, :cut_solution_snapshot, nothing)
-    return isnothing(snapshot) ? value(subLP.lp[:s]) : snapshot[:s]
+    return isnothing(snapshot) ? _point_s(subLP) : snapshot[:s]
 end
 
-function _snapshot_g(subLP::ConnectorLP)
+function _snapshot_g(subLP::AbstractConnectorLP)
     # A repeated-cut fallback may temporarily increase g to certify that the
     # already-known cut is satisfied. Option A keeps the original g for the
     # complete subsequent optimality-cut construction, so that the cut does
@@ -76,10 +167,10 @@ function _snapshot_g(subLP::ConnectorLP)
         return subLP.numeric_state[:g_override]
     end
     snapshot = get(subLP.numeric_state, :cut_solution_snapshot, nothing)
-    return isnothing(snapshot) ? value(subLP.lp[:g]) : snapshot[:g]
+    return isnothing(snapshot) ? _point_g(subLP) : snapshot[:g]
 end
 
-function _snapshot_g_for_cut(subLP::ConnectorLP)
+function _snapshot_g_for_cut(subLP::AbstractConnectorLP)
     # Experimental mixed fallback: retain the rounded value for the cut
     # right-hand side, while allowing the bound coefficient xi to use the
     # original value.
@@ -87,18 +178,18 @@ function _snapshot_g_for_cut(subLP::ConnectorLP)
         return subLP.numeric_state[:g_override]
     end
     snapshot = get(subLP.numeric_state, :cut_solution_snapshot, nothing)
-    return isnothing(snapshot) ? value(subLP.lp[:g]) : snapshot[:g]
+    return isnothing(snapshot) ? _point_g(subLP) : snapshot[:g]
 end
 
-function _snapshot_k(subLP::ConnectorLP)
+function _snapshot_k(subLP::AbstractConnectorLP)
     snapshot = get(subLP.numeric_state, :cut_solution_snapshot, nothing)
-    return isnothing(snapshot) ? value.(subLP.lp[:k]) : snapshot[:k]
+    return isnothing(snapshot) ? _point_k(subLP) : snapshot[:k]
 end
 
-function _pareto_row_scale(subLP::ConnectorLP, current_obj::Real, g_obj_coef::Real)
-    cssol = Float64(value(subLP.lp[:s]))
-    cgsol = Float64(value(subLP.lp[:g]))
-    kval_sum = sum(abs(Float64(value(subLP.lp[:k][a]))) for a in subLP.A)
+function _pareto_row_scale(subLP::AbstractConnectorLP, current_obj::Real, g_obj_coef::Real)
+    cssol = Float64(_point_s(subLP))
+    cgsol = Float64(_point_g(subLP))
+    kval_sum = sum(abs(Float64(_point_k(subLP)[a])) for a in subLP.A)
     return max(
         1.0,
         abs(cssol),
@@ -110,7 +201,7 @@ function _pareto_row_scale(subLP::ConnectorLP, current_obj::Real, g_obj_coef::Re
 end
 
 function _pareto_band_tolerance(
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     current_obj::Real,
     g_obj_coef::Real,
     params::GBCparam,
@@ -146,15 +237,15 @@ function _subsolver_gap_tolerances(sub_solver)
 end
 
 function _estimate_g_rounding_tolerance(
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     sub_solver::SubSolution,
 )
     alpha = Float64(sub_solver.obj_second_level)
     iszero(alpha) && return 0.0, 0.0, 0.0
 
-    sval = Float64(value(subLP.lp[:s]))
-    gval = Float64(value(subLP.lp[:g]))
-    kvals = Dict(a => Float64(value(subLP.lp[:k][a])) for a in subLP.A)
+    sval = Float64(_point_s(subLP))
+    gval = Float64(_point_g(subLP))
+    kvals = _point_k(subLP)
     rhs = Float64(sub_solver.obj_first_level)
     opt_obj = Float64(sub_solver.obj_compare)
 
@@ -176,19 +267,19 @@ function _estimate_g_rounding_tolerance(
 end
 
 function _required_g_value(
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     sub_solver::SubSolution,
 )
     alpha = Float64(sub_solver.obj_second_level)
     iszero(alpha) && return Inf
-    sval = Float64(value(subLP.lp[:s]))
+    sval = Float64(_point_s(subLP))
     rhs = Float64(sub_solver.obj_first_level)
-    ksum = sum(Float64(value(subLP.lp[:k][a])) for a in sub_solver.A_sub)
+    ksum = sum(Float64(_point_k(subLP)[a]) for a in sub_solver.A_sub)
     return (sval - ksum - rhs) / alpha
 end
 
 function _duplicate_cut_warning_message(
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     csc::ConSubsolCut,
     sval::Real,
     opt_obj::Real,
@@ -209,7 +300,7 @@ function _duplicate_cut_warning_message(
 end
 
 function _warn_cut_overlap!(
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     params::GBCparam,
     a,
     overlap_kind::AbstractString,
@@ -221,7 +312,7 @@ function _warn_cut_overlap!(
 end
 
 function _record_opt_cut_validation!(
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     params::GBCparam,
     incumbent_cut_value::Real,
     incumbent_reference_value::Real,
@@ -261,7 +352,7 @@ end
 function _integerized_nonnegative_coefficient(
     value::Real,
     params::GBCparam,
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     description::AbstractString,
 )
     coefficient = Float64(value)
@@ -277,7 +368,7 @@ function _add_integerized_linking_term!(
     coefficient::Real,
     variable::JuMP.VariableRef,
     params::GBCparam,
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     description::AbstractString,
 )
     integerized = _integerized_nonnegative_coefficient(coefficient, params, subLP, description)
@@ -290,7 +381,7 @@ function _add_integerized_paired_term!(
     coefficient::Real,
     variable::JuMP.VariableRef,
     params::GBCparam,
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     description::AbstractString,
 )
     # Add q*(1-x) as a pair using one rounded q. This keeps the term exactly
@@ -304,7 +395,7 @@ end
 function _sanitize_nonnegative_opt_cut_coefficient(
     value::Real,
     coeff_name::AbstractString,
-    subLP::ConnectorLP;
+    subLP::AbstractConnectorLP;
     tol::Float64=1e-3,
 )
     numeric_value = Float64(value)
@@ -327,7 +418,7 @@ function _sanitize_nonnegative_opt_cut_coefficient(
     ))
 end
 
-function _compute_opt_cut_bound_coefficient(subLP::ConnectorLP, sval, optL2, gval, kvals, x_vals)
+function _compute_opt_cut_bound_coefficient(subLP::AbstractConnectorLP, sval, optL2, gval, kvals, x_vals)
     bound_value = sval - optL2 * gval - subLP.lower_bound_obj_contribution
     for a in subLP.A
         if Float64(kvals[a]) > 0.0 && Float64(x_vals[a]) > 0.0
@@ -350,7 +441,7 @@ function _compute_opt_cut_bound_coefficient(subLP::ConnectorLP, sval, optL2, gva
 end
 
 function _compute_opt_cut_k_coefficients(
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     kvals,
     bound_value::Real,
     params::GBCparam,
@@ -367,7 +458,7 @@ function _compute_opt_cut_k_coefficients(
 end
 
 function _compute_opt_cut_blc_g_coefficients(
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     cutcoeff_BlC,
     gval,
     bound_value::Real,
@@ -385,7 +476,7 @@ function _compute_opt_cut_blc_g_coefficients(
     return coeffs
 end
 
-function _rounded_binary_y_values(subLP::ConnectorLP, y_vals)
+function _rounded_binary_y_values(subLP::AbstractConnectorLP, y_vals)
     rounded = Dict{Any,Float64}()
     nonbinary_steps = String[]
     for a in subLP.A
@@ -406,7 +497,7 @@ function _rounded_binary_y_values(subLP::ConnectorLP, y_vals)
     return rounded
 end
 
-function _rounded_binary_x_values(subLP::ConnectorLP, x_vals, params::GBCparam)
+function _rounded_binary_x_values(subLP::AbstractConnectorLP, x_vals, params::GBCparam)
     if !params.integer_obj
         return x_vals
     end
@@ -421,13 +512,16 @@ end
 
 
 
+_resource_value(y_vals::AbstractDict, a) = Float64(get(y_vals, a, 0.0))
+_resource_value(y_vals, a) = Float64(y_vals[a])
+
 """
-    genBenders_cut!(subLP::ConnectorLP, link_vals::Dict{Tuple{Int64, Int64}, Float64}, params::GBCparam, time_limit)
+    genBenders_cut!(subLP::AbstractConnectorLP, link_vals::Dict{Tuple{Int64, Int64}, Float64}, params::GBCparam, time_limit)
 
 Generate an general Benders (feasibility or optimality) cut.
 
 # Arguments
-- 'subLP::ConnectorLP{T}': The LP that must be solved for the sub_problem. Note that the LP is modified during the solving process.
+- 'subLP::AbstractConnectorLP{T}': The LP that must be solved for the sub_problem. Note that the LP is modified during the solving process.
 - 'link_vals::Dict{T, Float64}': The mapping of resource to values of the linking variables from the master.
 - 'params::GBCparam': Parameters passed down from the main solver.
 - 'time_limit': The time limit for this subroutine. If exceeded, throws a 'TimeoutException'.
@@ -439,113 +533,444 @@ Generate an general Benders (feasibility or optimality) cut.
 - 'bigMcut': If big M coefficients for BlC were computed as subroutine, return the right-hand (i.e., non-trivial) side of the BlC. Otherwise, return 'nothing'. 
 - 'pobj': The contribution of the cut to the objective for the current solution (0 if feasibility cut).
 """
-function genBenders_cut!(subLP::ConnectorLP{T}, link_vals::Dict{T,Float64}, params::GBCparam, time_limit) where T
+function genBenders_cut!(subLP::AbstractConnectorLP{T}, link_vals::Dict{T,Float64}, params::GBCparam, time_limit) where T
     _reset_numeric_state!(subLP)
     subLP.numeric_state[:connector_phase] = "follower_solve"
-    # adjust sub_problem by setting new objective
-    @debug "We now solve for the found optimal master solution the ConnectorLP $(name(subLP.sub_solver))."
+    @debug "We now solve for the found optimal master solution the connector $(subLP)."
 
     foundfeas, optL2, optL2_risk, y_vals = solve_sub_for_x(subLP.sub_solver, link_vals, params, time_limit)
+    if foundfeas
+        # one value of c̄ and γ̄ for the objective, the row of p̄ and the cut
+        optL2 = _round_integer_objective_if_close(optL2, params, name(subLP.sub_solver), "follower optimum c̄")
+        optL2_risk = _round_integer_objective_if_close(optL2_risk, params, name(subLP.sub_solver), "leader value γ̄ of the follower optimum")
+    end
     subLP.numeric_state[:connector_phase] = "standard_lp"
-    new_obj = subLP.lp[:s] - optL2 * subLP.lp[:g]
-    new_obj +=
-        -sum([
-            round(capacity_linking(subLP.sub_solver, a, params) * link_vals[a]) * subLP.lp[:k][a]  # TODO: lets see if rounding helps numerics
-            for a in subLP.A
-        ])
-    @objective(subLP.lp, Max, new_obj)
-
-    # solve sub LP for new master
-    @debug "Start iterative solution procedure for connector $(name(subLP.sub_solver))."
+    # coefficients of k in the connector objective (right-hand sides of the resource rows of the primal)
+    xcoef = Dict{T,Float64}(
+        a => Float64(round(capacity_linking(subLP.sub_solver, a, params) * link_vals[a])) for a in subLP.A
+    )
 
     # based if we found solution for current sub_problem, we need optimality or feasibility cut
     feas = !foundfeas  # a bit irreating, as we need feasibility cut iff sub is infeasible
-    if feas
-        # if infeasible, we do not have unbounded LP because of variable bounds added when initialized. This has some advantages:
-        # 1. We can do the pareto-optimal cuts approach on this adjusted problem
-        # 2. It seems to be numerical more stable for this LP that relying on dual information
-        # 3. There seems to be only very little support for retrieving unbounded ray in JuMP
+    local cut, bigMcut, pobj
+    try
+        if feas
+            # g = 0. If the subsolver prices with leader weight 0 (homogeneous rows), the cut
+            # comes from an unbounded ray of the dual (ConnectorLP) or from phase 1 of the
+            # primal (ConnectorLPPrimal). Otherwise, the connector is bounded by
+            # `infinity_num` and priced with leader weight 1.
+            homogeneous = supports_zero_leader_weight(subLP.sub_solver)
+            _prepare_feasibility!(subLP, xcoef, params; homogeneous=homogeneous)
+            @debug "Solving connector $(subLP) for feasibility cut generation (homogeneous=$(homogeneous))."
+            iterate_subsolver(subLP, params, time_limit; phase="feasibility",
+                leader_weight=homogeneous ? 0.0 : 1.0)
+            _check_feasibility_certificate(subLP)
+            cut = build_feas_cut(subLP)
+            pobj = 0
+            bigMcut = nothing
+        else
+            _prepare_optimality!(subLP, xcoef, optL2, optL2_risk, params)
+            # Add the connector row (column) of the follower optimum p̄ before the first solve
+            # (Algorithm 1, line 9 of the BLagC paper). It bounds the connector objective by γ_p̄.
+            _add_follower_optimum_row!(subLP, optL2, optL2_risk, y_vals)
 
-        # fix g to make sure that we obtain a ray with desired properties
-        fix_g_constraint = @constraint(subLP.lp, subLP.lp[:g] == 0)
+            @debug "Solving connector $(subLP) for optimality cut generation."
+            time_iterate = iterate_subsolver(subLP, params, time_limit; phase="standard")
+            time_limit_build_cut = time_limit - time_iterate
+            pobj = _connector_objective_value(subLP, xcoef, optL2)
 
-        @debug "Solving ConnectorLP $(name(subLP.sub_solver)) for feasibility cut generation."
-        time_iterate = iterate_subsolver(subLP, params, time_limit; phase="standard")  # solve with new constraint
-
-        
-        # pareto optimality step for feasibility cuts
-        if params.pareto == PARETO_OPTIMALITY_AND_FEASIBILITY
-            time_limit_pareto = time_limit - time_iterate
-            @debug "Start pareto-optimal Benders cut generation procedure for connector $(name(subLP.sub_solver)) for feasibility cut construction with remaining time limit $time_limit_pareto."
-            pareto_optimal_decomposition(subLP, new_obj, optL2, params, time_limit_pareto)
-        end
-
-        # build feas cut
-        cut = build_feas_cut(subLP)
-        pobj = 0
-        bigMcut = nothing
-    else
-        # solve sub_problem 
-        @debug "Solving ConnectorLP $(name(subLP.sub_solver)) for optimality cut generation."
-        time_iterate = iterate_subsolver(subLP, params, time_limit; phase="standard")
-        time_limit_build_cut = time_limit - time_iterate
-        pobj = value(new_obj)
-
-        if get(subLP.numeric_state, :accepted_numerically, false)
-            @debug "ConnectorLP $(name(subLP.sub_solver)) was accepted numerically after detecting a repeated cut. We skip adding the duplicate cut to the ConnectorLP itself and now build the usual optimality cut using the numerically stabilized g-value."
-        elseif params.pareto == PARETO_OPTIMALITY_AND_FEASIBILITY || params.pareto == PARETO_OPTIMALITY_ONLY
-            # pareto optimality step for optimality cuts
-            time_limit_pareto = time_limit - time_iterate
-            pareto_snapshot = _connector_solution_snapshot(subLP)
-            pareto_start = time()
-            try
-                if !haskey(params.stats.data, "ConnectorLPTimePareto")
-                    new_stat!(params.stats, "ConnectorLPTimePareto", 0.0)
+            if get(subLP.numeric_state, :accepted_numerically, false)
+                @debug "Connector $(subLP) was accepted numerically after detecting a repeated cut. We skip adding the duplicate cut to the connector itself and now build the usual optimality cut using the numerically stabilized g-value."
+            elseif _pareto_optimality_requested(params) && _needs_pareto_phase(subLP)
+                # pareto optimality step for optimality cuts
+                time_limit_pareto = time_limit - time_iterate
+                pareto_snapshot = _connector_solution_snapshot(subLP)
+                pareto_start = time()
+                try
+                    if !haskey(params.stats.data, "ConnectorLPTimePareto")
+                        new_stat!(params.stats, "ConnectorLPTimePareto", 0.0)
+                    end
+                    @debug "Start pareto-optimal Benders cut generation procedure for connector $(subLP) for optimality cut construction with remaining time limit $time_limit_pareto."
+                    _pareto_phase!(subLP, xcoef, optL2, optL2_risk, params, time_limit_pareto)
+                    _add_connector_time!(params.stats, "ConnectorLPTimePareto", time() - pareto_start)
+                    time_limit_build_cut = time_limit_pareto
+                    pobj = _connector_objective_value(subLP, xcoef, optL2)
+                catch err
+                    err isa TimeoutException && rethrow()
+                    _add_connector_time!(params.stats, "ConnectorLPTimePareto", time() - pareto_start)
+                    @warn "Pareto-optimal cut generation failed for connector $(subLP). JuBiC falls back to the pre-pareto connector solution and continues with the standard cut. Error: $(sprint(showerror, err))"
+                    params.stats.data["Opt_status_override"] = "Numerics"
+                    params.stats.data["GBCStatus"] = "Numerics"
+                    subLP.numeric_state[:cut_solution_snapshot] = pareto_snapshot
                 end
-                @debug "Start pareto-optimal Benders cut generation procedure for connector $(name(subLP.sub_solver)) for optimality cut construction with remaining time limit $time_limit_pareto."
-                pareto_optimal_decomposition(subLP, new_obj, optL2, params, time_limit_pareto)
-                _add_connector_time!(params.stats, "ConnectorLPTimePareto", time() - pareto_start)
-                time_limit_build_cut = time_limit_pareto
-                pobj = value(new_obj)
-            catch err
-                _add_connector_time!(params.stats, "ConnectorLPTimePareto", time() - pareto_start)
-                @warn "Pareto-optimal cut generation failed for connector $(name(subLP.sub_solver)). JuBiC falls back to the pre-pareto connector solution and continues with the standard cut. Error: $(sprint(showerror, err))"
-                params.stats.data["Opt_status_override"] = "Numerics"
-                params.stats.data["GBCStatus"] = "Numerics"
-                subLP.numeric_state[:cut_solution_snapshot] = pareto_snapshot
             end
+
+            # build the usual optimality cut. In the numerical fallback path this uses
+            # the original g-value after a numerically accepted repeated cut.
+            cut, bigMcut = build_opt_cut(subLP, optL2, optL2_risk, y_vals, link_vals, params, time_limit_build_cut)
         end
-
-        # build the usual optimality cut. In the numerical fallback path this uses
-        # the original g-value after a numerically accepted repeated cut.
-        cut, bigMcut = build_opt_cut(subLP, optL2, optL2_risk, y_vals, link_vals, params, time_limit_build_cut)
+    finally
+        _finish_connector_solve!(subLP)
     end
 
-    # clean up and return
-    if feas
-        delete(subLP.lp, fix_g_constraint)
-    end
-    pareto_optimal_decomposition_cleanup(subLP)
     if !params.warmstart
-        # okay, I understand that these tests are kind of interesting, BUT I never felt so stupid implementing a feature
-        @debug "As requested cleaning up connectorLP $(name(subLP.sub_solver)) by removing all generated constraints."
-        for cref in all_constraints(subLP.lp; include_variable_in_set_constraints=false)
-            @debug "Now deleting constraint $cref from ConnectorLP $(name(subLP.sub_solver))."
-            delete(subLP.lp, cref)
-        end
-        empty!(subLP.my_subsolutions)
+        @debug "As requested cleaning up connector $(subLP) by removing all generated rows or columns."
+        _clear_pool!(subLP)
     end
     _flush_model_updates!(subLP.lp)
-    @debug "Finished solving connectLP $(name(subLP.sub_solver))."
+    @debug "Finished solving connector $(subLP)."
     return feas, cut, bigMcut, pobj
+end
+
+############ Shared helpers of both connector types ############
+
+_pareto_optimality_requested(params::GBCparam) =
+    params.pareto == PARETO_OPTIMALITY_ONLY || params.pareto == PARETO_OPTIMALITY_AND_FEASIBILITY
+
+"""
+    _connector_objective_value(subLP, xcoef, optL2)
+
+Connector objective `s - optL2 g - Σ_a xcoef[a] k_a` at the current dual point.
+"""
+function _connector_objective_value(subLP::AbstractConnectorLP, xcoef, optL2)
+    point = _current_point(subLP)
+    return point[:s] - Float64(optL2) * point[:g] - sum(xcoef[a] * point[:k][a] for a in subLP.A; init=0.0)
+end
+
+"""
+    _pareto_weight(subLP, optL2_risk, params)
+
+Weight M of g in the Pareto objective `Σ k + M g`: the range `γ_p̄ - ξ` of the follower's
+contribution to the leader objective plus 0.1, rounded up for integer objectives.
+"""
+function _pareto_weight(subLP::AbstractConnectorLP, optL2_risk, params::GBCparam)
+    M = max(Float64(optL2_risk) - Float64(subLP.lower_bound_obj_contribution), 0.0) + 0.1
+    return params.integer_obj ? ceil(M) : M
+end
+
+"""
+    _add_subsolution!(subLP, csc::ConSubsolCut)
+
+Add the row (`ConnectorLP`) or column (`ConnectorLPPrimal`) of the follower solution `csc`
+and store `csc` in the pool.
+"""
+function _add_subsolution! end
+
+"""
+    _add_follower_optimum_row!(subLP::AbstractConnectorLP, optL2, optL2_risk, y_vals)
+
+Add the connector row `s - Σ_{a ∈ E_p̄} k_a - c_p̄ g <= γ_p̄` of the optimal follower
+solution p̄ for the current master solution, unless the same row is already in the pool.
+Resources, rounding and the duplicate check are the same as for rows found by pricing
+(`separation!` and `iterate_subsolver`).
+"""
+function _add_follower_optimum_row!(subLP::AbstractConnectorLP, optL2, optL2_risk, y_vals)
+    res = [a for a in subLP.A if _resource_value(y_vals, a) > 10e-4]
+    # the same values as in the connector objective; otherwise the row does not bound the LP
+    csc = ConSubsolCut(res, Float64(optL2), Float64(optL2_risk))
+    if csc in subLP.my_subsolutions
+        @debug "The connector row of the follower optimum for connector $(subLP) is already in the pool."
+        return nothing
+    end
+    _add_subsolution!(subLP, csc)
+    @debug "Added the follower optimum $(csc) to connector $(subLP)."
+    return nothing
+end
+
+############ ConnectorLP (dual) ############
+
+_supports_hierarchical(subLP::ConnectorLP, params::GBCparam) =
+    params.solver isa GurobiSolver && unsafe_backend_is_gurobi(subLP.lp)
+
+function unsafe_backend_is_gurobi(model::Model)
+    return try
+        JuMP.unsafe_backend(model) isa Gurobi.Optimizer
+    catch
+        # not attached yet: JuBiC builds connector LPs with Gurobi when the solver is Gurobi
+        true
+    end
+end
+
+function _clear_multiobjective!(lp::Model)
+    if get(lp.ext, :jubic_multiobjective, false)
+        MOI.set(lp, Gurobi.NumberOfObjectives(), 0)
+        lp.ext[:jubic_multiobjective] = false
+    end
+    return nothing
+end
+
+function _prepare_optimality!(subLP::ConnectorLP, xcoef, optL2, optL2_risk, params::GBCparam)
+    lp = subLP.lp
+    obj = lp[:s] - Float64(optL2) * lp[:g] - sum(xcoef[a] * lp[:k][a] for a in subLP.A)
+    subLP.numeric_state[:objective] = obj
+    _clear_multiobjective!(lp)
+    if _pareto_optimality_requested(params) && _supports_hierarchical(subLP, params)
+        # Pareto-optimal cuts as a hierarchical objective: maximize the connector objective
+        # first, then minimize Σ k + M g on its optimal face (up to pareto_band_tolerance).
+        M = _pareto_weight(subLP, optL2_risk, params)
+        pareto_obj = sum(lp[:k][a] for a in subLP.A) + M * lp[:g]
+        @objective(lp, Max, [obj, -pareto_obj])
+        MOI.set(lp, Gurobi.MultiObjectivePriority(1), 2)
+        MOI.set(lp, Gurobi.MultiObjectivePriority(2), 1)
+        MOI.set(lp, Gurobi.MultiObjectiveAttribute(1, "ObjNAbsTol"), max(0.0, Float64(params.pareto_band_tolerance)))
+        MOI.set(lp, Gurobi.MultiObjectiveAttribute(1, "ObjNRelTol"), 0.0)
+        lp.ext[:jubic_multiobjective] = true
+        subLP.numeric_state[:hierarchical_pareto] = true
+    else
+        @objective(lp, Max, obj)
+    end
+    return nothing
+end
+
+_needs_pareto_phase(subLP::ConnectorLP) = !get(subLP.numeric_state, :hierarchical_pareto, false)
+
+function _pareto_phase!(subLP::ConnectorLP, xcoef, optL2, optL2_risk, params::GBCparam, time_limit)
+    return pareto_optimal_decomposition(subLP, subLP.numeric_state[:objective], optL2, params, time_limit)
+end
+
+function _prepare_feasibility!(subLP::ConnectorLP, xcoef, params::GBCparam; homogeneous::Bool)
+    lp = subLP.lp
+    _clear_multiobjective!(lp)
+    obj = lp[:s] - sum(xcoef[a] * lp[:k][a] for a in subLP.A)
+    subLP.numeric_state[:objective] = obj
+    @objective(lp, Max, obj)
+    subLP.numeric_state[:fix_g_constraint] = @constraint(lp, lp[:g] == 0)
+    s_var = lp[:s]
+    if homogeneous
+        # the dual is unbounded; its ray gives the cut
+        if has_upper_bound(s_var)
+            subLP.numeric_state[:restore_s_bound] = upper_bound(s_var)
+            delete_upper_bound(s_var)
+        end
+        subLP.numeric_state[:expect_ray] = true
+    elseif !has_upper_bound(s_var)
+        set_upper_bound(s_var, Float64(params.infinity_num))
+        subLP.numeric_state[:temporary_s_bound] = true
+    end
+    return nothing
+end
+
+function _check_feasibility_certificate(subLP::ConnectorLP)
+    point = _current_point(subLP)
+    point[:s] > 0 || throw(NumericalIssueException(
+        "The follower of connector $(subLP) is infeasible for the master solution, but the connector found no certificate (s=$(point[:s])).",
+        "Terminate_Numerics",
+    ))
+    return nothing
+end
+
+function _finish_connector_solve!(subLP::ConnectorLP)
+    lp = subLP.lp
+    fix_g = get(subLP.numeric_state, :fix_g_constraint, nothing)
+    if !isnothing(fix_g) && is_valid(lp, fix_g)
+        delete(lp, fix_g)
+    end
+    if get(subLP.numeric_state, :temporary_s_bound, false) && has_upper_bound(lp[:s])
+        delete_upper_bound(lp[:s])
+    end
+    if haskey(subLP.numeric_state, :restore_s_bound)
+        set_upper_bound(lp[:s], subLP.numeric_state[:restore_s_bound])
+    end
+    for key in (:fix_g_constraint, :temporary_s_bound, :restore_s_bound, :expect_ray)
+        delete!(subLP.numeric_state, key)
+    end
+    pareto_optimal_decomposition_cleanup(subLP)
+    return nothing
+end
+
+function _add_subsolution!(subLP::ConnectorLP, csc::ConSubsolCut)
+    lp = subLP.lp
+    lhs = lp[:s] - sum(lp[:k][a] for a in csc.res; init=0) - csc.objL2 * lp[:g]
+    c = @constraint(lp, lhs <= csc.objL1)
+    push!(subLP.my_subsolutions, csc)
+    return c
+end
+
+function _clear_pool!(subLP::ConnectorLP)
+    for cref in all_constraints(subLP.lp; include_variable_in_set_constraints=false)
+        delete(subLP.lp, cref)
+    end
+    empty!(subLP.my_subsolutions)
+    return nothing
+end
+
+############ ConnectorLPPrimal ############
+
+"""
+    ConnectorLPPrimal(lp, A, link_vars, sub_solver, lower_bound, blc_cut_generator, g_round_digits)
+
+Build the restricted Dantzig-Wolfe primal of the connector LP in the empty model `lp`.
+"""
+function ConnectorLPPrimal(lp::Model, A::Vector{T}, link_vars::Dict{T,VariableRef}, sub_solver::SubSolver,
+                           lower_bound, blc_cut_generator, g_round_digits::Int) where T
+    mu = @variable(lp, lower_bound=0.0, upper_bound=0.0, base_name="mu")
+    w = @variable(lp, lower_bound=0.0, upper_bound=0.0, base_name="w")
+    conv = @constraint(lp, w - mu == 1.0, base_name="conv")
+    res = Dict{T,ConstraintRef}(a => @constraint(lp, 0.0 * mu <= 1.0, base_name="res[$(a)]") for a in A)
+    cost = @constraint(lp, 0.0 * mu <= 0.0, base_name="cost")
+    @objective(lp, Min, 0.0)
+    return ConnectorLPPrimal{T}(lp, A, link_vars, sub_solver, lower_bound, blc_cut_generator,
+        Vector{ConSubsolCut}(), g_round_digits, Dict{Symbol,Any}(),
+        VariableRef[], conv, res, cost, mu, w)
+end
+
+const _PRIMAL_INFINITY = 1e100  # Gurobi treats right-hand sides of this size as infinite
+
+function _primal_set_rhs!(P::ConnectorLPPrimal, conv_rhs, res_rhs, cost_rhs)
+    set_normalized_rhs(P.conv, Float64(conv_rhs))
+    for a in P.A
+        set_normalized_rhs(P.res[a], Float64(res_rhs isa Number ? res_rhs : res_rhs[a]))
+    end
+    set_normalized_rhs(P.cost, Float64(cost_rhs))
+    return nothing
+end
+
+function _primal_column_cost(P::ConnectorLPPrimal, csc::ConSubsolCut)
+    return get(P.numeric_state, :primal_phase, :standard) == :phase1 ? 0.0 : Float64(csc.objL1)
+end
+
+function _primal_set_objective!(P::ConnectorLPPrimal)
+    phase = get(P.numeric_state, :primal_phase, :standard)
+    obj = AffExpr(0.0)
+    for (f, csc) in zip(P.columns, P.my_subsolutions)
+        add_to_expression!(obj, _primal_column_cost(P, csc), f)
+    end
+    if phase == :pareto
+        add_to_expression!(obj, Float64(P.numeric_state[:pareto_mu_cost]), P.mu)
+    elseif phase == :phase1
+        add_to_expression!(obj, 1.0, P.w)
+    elseif phase == :phase1_bigM
+        add_to_expression!(obj, Float64(P.numeric_state[:phase1_weight]), P.w)
+    end
+    @objective(P.lp, Min, obj)
+    return nothing
+end
+
+function _primal_fix_auxiliary_columns!(P::ConnectorLPPrimal)
+    set_upper_bound(P.mu, 0.0)
+    set_upper_bound(P.w, 0.0)
+    return nothing
+end
+
+function _prepare_optimality!(P::ConnectorLPPrimal, xcoef, optL2, optL2_risk, params::GBCparam)
+    cbar = Float64(optL2)
+    _primal_fix_auxiliary_columns!(P)
+    _primal_set_rhs!(P, 1.0, xcoef, cbar)
+    P.numeric_state[:xcoef] = xcoef
+    P.numeric_state[:cbar] = cbar
+    P.numeric_state[:primal_phase] = :standard
+    _primal_set_objective!(P)
+    return nothing
+end
+
+_needs_pareto_phase(P::ConnectorLPPrimal) = true
+
+"""
+    _pareto_phase!(P::ConnectorLPPrimal, xcoef, optL2, optL2_risk, params, time_limit)
+
+Pareto-optimal duals from the primal: solve the LP dual of
+`min Σ k + M g` over the optimal face `s - x̄'k - c̄ g ≥ z* - tol` of the connector,
+
+    min Σ_p γ_p f_p - (z* - tol) μ   s.t.  Σ_p f_p - μ = 0,  Σ_{p ∋ a} f_p - x̄_a μ ≤ 1,  Σ_p c_p f_p - c̄ μ ≤ M,
+
+in the same model (column `mu`, new right-hand sides), with the same column generation.
+"""
+function _pareto_phase!(P::ConnectorLPPrimal, xcoef, optL2, optL2_risk, params::GBCparam, time_limit)
+    zstar = Float64(objective_value(P.lp))
+    tol = max(0.0, Float64(params.pareto_band_tolerance))
+    M = _pareto_weight(P, optL2_risk, params)
+    cbar = P.numeric_state[:cbar]
+
+    _primal_set_rhs!(P, 0.0, 1.0, M)
+    set_normalized_coefficient(P.conv, P.mu, -1.0)
+    for a in P.A
+        set_normalized_coefficient(P.res[a], P.mu, -Float64(xcoef[a]))
+    end
+    set_normalized_coefficient(P.cost, P.mu, -Float64(cbar))
+    delete_upper_bound(P.mu)
+    P.numeric_state[:primal_phase] = :pareto
+    P.numeric_state[:pareto_mu_cost] = -(zstar - tol)
+    _primal_set_objective!(P)
+
+    if params.debbug_out
+        write_to_file(P.lp, "$(params.output_folder_path)/conLP_ParetoInit_$(name(P.sub_solver)).$(params.file_format_output)")
+    end
+    return iterate_subsolver(P, params, time_limit; phase="pareto")
+end
+
+function _prepare_feasibility!(P::ConnectorLPPrimal, xcoef, params::GBCparam; homogeneous::Bool)
+    # g = 0: the cost row is dropped. Phase 1 with the artificial column w of the convexity row:
+    # min w (homogeneous pricing) or min Σ γ f + infinity_num w (usual pricing).
+    _primal_fix_auxiliary_columns!(P)
+    _primal_set_rhs!(P, 1.0, xcoef, _PRIMAL_INFINITY)
+    delete_upper_bound(P.w)
+    P.numeric_state[:xcoef] = xcoef
+    P.numeric_state[:primal_phase] = homogeneous ? :phase1 : :phase1_bigM
+    P.numeric_state[:phase1_weight] = Float64(params.infinity_num)
+    _primal_set_objective!(P)
+    return nothing
+end
+
+function _check_feasibility_certificate(P::ConnectorLPPrimal)
+    wval = Float64(value(P.w))
+    point = _current_point(P)
+    if wval <= 1e-6 || point[:s] <= 0
+        throw(NumericalIssueException(
+            "The follower of connector $(P) is infeasible for the master solution, but phase 1 of the primal connector found a feasible combination (w=$(wval), s=$(point[:s])).",
+            "Terminate_Numerics",
+        ))
+    end
+    return nothing
+end
+
+function _finish_connector_solve!(P::ConnectorLPPrimal)
+    _primal_fix_auxiliary_columns!(P)
+    P.numeric_state[:primal_phase] = :standard
+    return nothing
+end
+
+function _add_subsolution!(P::ConnectorLPPrimal, csc::ConSubsolCut)
+    f = @variable(P.lp, lower_bound=0.0, base_name="f[$(length(P.columns) + 1)]")
+    set_normalized_coefficient(P.conv, f, 1.0)
+    for a in csc.res
+        haskey(P.res, a) && set_normalized_coefficient(P.res[a], f, 1.0)
+    end
+    set_normalized_coefficient(P.cost, f, Float64(csc.objL2))
+    push!(P.columns, f)
+    push!(P.my_subsolutions, csc)
+    set_objective_coefficient(P.lp, f, _primal_column_cost(P, csc))
+    return f
+end
+
+function _clear_pool!(P::ConnectorLPPrimal)
+    delete(P.lp, P.columns)
+    empty!(P.columns)
+    empty!(P.my_subsolutions)
+    return nothing
+end
+
+function check_solution_status_LP(P::ConnectorLPPrimal)
+    status = termination_status(P.lp)
+    if status == MOI.TIME_LIMIT
+        throw(TimeoutException("We hit the time limit while solving the primal connector of user $(name(P))"))
+    end
+    if status != MOI.OPTIMAL || !has_duals(P.lp)
+        phase = get(P.numeric_state, :connector_phase, "unknown")
+        throw(NumericalIssueException(
+            "The primal connector $(name(P)) terminated with status $(status) (duals available: $(has_duals(P.lp))) during phase=$(phase).",
+            "Terminate_Numerics",
+            Dict{String,Any}("type" => "UnexpectedConnectorLPStatus", "connector" => name(P), "solver_status" => string(status)),
+        ))
+    end
+    return nothing
 end
 
 
 """
-    build_opt_cut(subLP::ConnectorLP, optL2, y_vals, x_vals, params::GBCparam, timelimit)
+    build_opt_cut(subLP::AbstractConnectorLP, optL2, y_vals, x_vals, params::GBCparam, timelimit)
 
 # Arguments
-- 'subLP::ConnectorLP{T}': The LP that must be solved for the sub_problem. Note that the LP is modified during the solving process.
+- 'subLP::AbstractConnectorLP{T}': The LP that must be solved for the sub_problem. Note that the LP is modified during the solving process.
 - 'optL2': The value of optimal L2 solution.
 - 'optL2_risk': The value of the optimal L2 solution evaluated with L1 objective.
 - 'y_vals': The values of the optimal L2 solution for the current master solution. 
@@ -558,7 +983,7 @@ end
 - 'cut': The left-hand (i.e., non-trivial) side of the BlC constraint.
 - 'bigMcut': If big M coefficients of BlC were computed, return here the right-hand (i.e., non trivial) side of BlC constraint. Otherwise, return 'nothing'
 """
-function build_opt_cut(subLP::ConnectorLP, optL2, optL2_risk, y_vals, x_vals, params::GBCparam, timelimit)
+function build_opt_cut(subLP::AbstractConnectorLP, optL2, optL2_risk, y_vals, x_vals, params::GBCparam, timelimit)
     master_vars = subLP.link_vars
     bigMcut = nothing
     rounded_x_vals = _rounded_binary_x_values(subLP, x_vals, params)
@@ -699,7 +1124,7 @@ function build_opt_cut(subLP::ConnectorLP, optL2, optL2_risk, y_vals, x_vals, pa
     return cut, bigMcut
 end
 
-function build_feas_cut(subLP::ConnectorLP)
+function build_feas_cut(subLP::AbstractConnectorLP)
     master_vars = subLP.link_vars
     sval = _snapshot_s(subLP)
     kvals = _snapshot_k(subLP)
@@ -716,10 +1141,24 @@ end
 Check if our connector LP model terminated with an optimal solution
 """
 function check_solution_status_LP(me::ConnectorLP)
-    status = termination_status(me.lp) 
+    status = termination_status(me.lp)
+    me.numeric_state[:ray] = false
     if status == MOI.TIME_LIMIT
         @debug "We hit the time limit while solving the ConnectorLP of user $(name(me))"
         throw(TimeoutException( "We hit the time limit while ConnectorLP of user $(name(me))" ))
+    end
+
+    if get(me.numeric_state, :expect_ray, false)
+        # feasibility cut with homogeneous pricing: the restricted dual is unbounded
+        if status == MOI.DUAL_INFEASIBLE && primal_status(me.lp) == MOI.INFEASIBILITY_CERTIFICATE
+            me.numeric_state[:ray] = true
+            return nothing
+        end
+        throw(NumericalIssueException(
+            "ConnectorLP $(name(me)) should be unbounded for a feasibility cut, but terminated with status $(status) and primal status $(primal_status(me.lp)).",
+            "Terminate_Numerics",
+            Dict{String,Any}("type" => "MissingConnectorRay", "connector" => name(me), "solver_status" => string(status)),
+        ))
     end
 
 
@@ -758,7 +1197,7 @@ function check_solution_status_LP(me::ConnectorLP)
 end
 
 function _duplicate_connector_cut_error(
-    subLP::ConnectorLP,
+    subLP::AbstractConnectorLP,
     csc::ConSubsolCut,
     sval::Real,
     opt_obj::Real,
@@ -777,10 +1216,21 @@ function _duplicate_connector_cut_error(
 end
 
 
-"""
-    iterate_subsolver(subLP::ConnectorLP, params::GBCparam)
+function _write_connector_to_file(subLP::AbstractConnectorLP, path)
+    try
+        write_to_file(subLP.lp, path)
+    catch err
+        # e.g. the hierarchical (vector) objective of the Pareto step has no LP/MPS format
+        @debug "Could not write connector $(subLP) to $(path): $(sprint(showerror, err))"
+    end
+    return nothing
+end
 
-Solve the LP by a separation procedure. 
+
+"""
+    iterate_subsolver(subLP::AbstractConnectorLP, params::GBCparam, time_limit; phase, leader_weight = 1.0)
+
+Solve the LP by a separation procedure, pricing with `separation!(…, leader_weight, …)`.
 Uses an iterative while loop in the implementation, avoiding stack overflow exceptions compared to this function recursive version.
 
 In case the separation takes longer that the set time limit, throw an exception. 
@@ -788,7 +1238,9 @@ In case the separation takes longer that the set time limit, throw an exception.
 # Return
     The time it required to execute this function
 """
-function iterate_subsolver(subLP::ConnectorLP, params::GBCparam, time_limit; phase::AbstractString="standard")
+function iterate_subsolver(subLP::AbstractConnectorLP, params::GBCparam, time_limit; phase::AbstractString="standard", leader_weight::Float64=1.0)
+    # leader_weight = 0: pricing of the homogeneous rows (ray or phase 1 of a feasibility cut)
+    homogeneous = iszero(leader_weight)
     # This part of the solver can run into nasty iteration loops.  Use a
     # deadline local to this call; the caller supplies the remaining global
     # GBC time, so repeated master callbacks cannot reset the full run limit.
@@ -814,10 +1266,7 @@ function iterate_subsolver(subLP::ConnectorLP, params::GBCparam, time_limit; pha
         end
         # solve the sub_problem iteratively (but first debbug output)
         if params.debbug_out
-            write_to_file(
-                subLP.lp,
-                "$(params.output_folder_path)/conLP_$(name(subLP.sub_solver)).$(params.file_format_output)",
-            )
+            _write_connector_to_file(subLP, "$(params.output_folder_path)/conLP_$(name(subLP.sub_solver)).$(params.file_format_output)")
         end
 
         # first, solve the LP
@@ -827,19 +1276,23 @@ function iterate_subsolver(subLP::ConnectorLP, params::GBCparam, time_limit; pha
         # LP and pricing work performed during Pareto refinement is included
         # in the Pareto wall-clock component and must not be counted again.
         phase == "pareto" || _add_connector_time!(params.stats, "ConnectorLPTimeLP", lp_time)
-        check_solution_status_LP(subLP)  
+        check_solution_status_LP(subLP)
+        _store_point!(subLP)
 
         # solve sub_problem for found solution
-        kvals = Dict(a => value(subLP.lp[:k][a]) for a in subLP.A)
-        @debug "The found sub_problem ConnectorLP solution is s=$(value(subLP.lp[:s])), g=$(value(subLP.lp[:g])), and non-zero k=$(Dict(key => k for (key, k) in kvals if k != 0)). "
+        sval_point = _point_s(subLP)
+        gval_point = _point_g(subLP)
+        kvals = _point_k(subLP)
+        @debug "The found connector point is s=$(sval_point), g=$(gval_point), and non-zero k=$(Dict(key => k for (key, k) in kvals if k != 0)). "
         subLP.numeric_state[:connector_phase] = "$(phase)_pricing"
         pricing_time = @elapsed begin
             remaining_time = deadline - time()
             remaining_time <= 0 && throw(TimeoutException("We reached the time limit before pricing ConnectorLP $(name(subLP.sub_solver))."))
             sub_solver = separation!(
                 subLP.sub_solver,
-                value(subLP.lp[:s]),
-                value(subLP.lp[:g]),
+                sval_point,
+                gval_point,
+                leader_weight,
                 kvals,
                 params,
                 remaining_time
@@ -856,10 +1309,14 @@ function iterate_subsolver(subLP::ConnectorLP, params::GBCparam, time_limit; pha
             subLP.numeric_state[:connector_phase] = "$(phase)_add_subsolver_cut"
             @debug "For connector $(name(subLP.sub_solver)), we found a sub_problem solution that violates current LP solution and uses resources $(sub_solver.A_sub)."
             csc = ConSubsolCut(sub_solver.A_sub, sub_solver.obj_second_level, sub_solver.obj_first_level)
-            if csc in subLP.my_subsolutions
-                sval = value(subLP.lp[:s])
+            if csc in subLP.my_subsolutions && homogeneous
+                err = _duplicate_connector_cut_error(subLP, csc, sval_point, sub_solver.obj_compare, 10e-4)
+                @error err.message
+                throw(err)
+            elseif csc in subLP.my_subsolutions
+                sval = sval_point
                 opt_obj = sub_solver.obj_compare
-                g_current = value(subLP.lp[:g])
+                g_current = gval_point
                 delta_g_connector, delta_g_sub, delta_g_total = _estimate_g_rounding_tolerance(subLP, sub_solver)
                 g_required = _required_g_value(subLP, sub_solver)
                 g_rounded = g_current + delta_g_total
@@ -893,14 +1350,8 @@ function iterate_subsolver(subLP::ConnectorLP, params::GBCparam, time_limit; pha
                     throw(err)
                 end
             end
-            new_const_left =
-                subLP.lp[:s] - sum(subLP.lp[:k][a] for a in sub_solver.A_sub; init=0) -
-                sub_solver.obj_second_level * subLP.lp[:g] 
-            c = @constraint(subLP.lp, new_const_left <= sub_solver.obj_first_level)
-            @debug "We added an violated constraint $(c) for connector $(name(subLP.sub_solver)). Continue separation."
-
-            # save found solution to our internal storage
-            push!(subLP.my_subsolutions, csc)
+            c = _add_subsolution!(subLP, csc)
+            @debug "We added the violated row/column $(c) for connector $(name(subLP.sub_solver)). Continue separation."
 
             # check for time limit
             if deadline < time()
@@ -921,7 +1372,7 @@ end
 
 
 """
-    iterate_subsolver_recursive(subLP::ConnectorLP, params::GBCparam)
+    iterate_subsolver_recursive(subLP::AbstractConnectorLP, params::GBCparam)
 
 @Deprecated !
 
@@ -951,8 +1402,10 @@ function iterate_subsolver_recursive(subLP::ConnectorLP, params::GBCparam)
         subLP.sub_solver,
         value(subLP.lp[:s]),
         value(subLP.lp[:g]),
+        1.0,
         kvals,
-        params
+        params,
+        Inf
     )
 
     # if we found a violated constraint, add it and resolve
@@ -973,7 +1426,7 @@ end
 
 
 """
-    pareto_optimal_decomposition(subLP::ConnectorLP, lp_obj, g_obj_coef, params::GBCparam)
+    pareto_optimal_decomposition(subLP::AbstractConnectorLP, lp_obj, g_obj_coef, params::GBCparam)
 
 When called after LP was solved to optimality, transforms the LP to generate a pareto-optimal cut and then resolves it.
 
@@ -1043,11 +1496,11 @@ function pareto_optimal_decomposition_cleanup(subLP::ConnectorLP)
 end
 
 """
-    synchronize_blc(con::ConnectorLP{T}, con_blc::ConnectorLP_BlC{T}) where T
+    synchronize_blc(con::AbstractConnectorLP{T}, con_blc::ConnectorLP_BlC{T}) where T
 
 Synchronize the subsolver solutions and constraints from ConnectorLP to its BlC counterpart. 
 """
-function synchronize_blc(con::ConnectorLP{T}, con_blc::ConnectorLP_BlC{T}) where T
+function synchronize_blc(con::AbstractConnectorLP{T}, con_blc::ConnectorLP_BlC{T}) where T
     return #TODO: We solve very different Lagrangian subproblems. Transferring one solution to another is not straightforward. However, we leave the function to give room a possible extension in the future.
     """
     for scs in con.my_subsolutions
@@ -1064,11 +1517,11 @@ end
 
 
 """
-    synchronize_gbc(con_blc::ConnectorLP_BlC{T}, con::ConnectorLP{T}) where T
+    synchronize_gbc(con_blc::ConnectorLP_BlC{T}, con::AbstractConnectorLP{T}) where T
     
 Synchronize the subsolver solutions and constraints from ConnectorLP to its BlC counterpart. 
 """
-function synchronize_gbc(con_blc::ConnectorLP_BlC{T}, con::ConnectorLP{T}) where T 
+function synchronize_gbc(con_blc::ConnectorLP_BlC{T}, con::AbstractConnectorLP{T}) where T 
     return # TODO: We solve very different Lagrangian subproblems. Transferring one solution to another is not straightforward. However, we leave the function to give room a possible extension in the future.
     """
     throw(ErrorException("Does not work after rework of BlC"))
@@ -1090,22 +1543,22 @@ end
 
 
 """
-    _adjust_g(subLP::ConnectorLP, g_value)
+    _adjust_g(subLP::AbstractConnectorLP, g_value)
 
 Round value of g to avoid numeric trouble. Only intended use case is to round 'g_value' before multiplying it with other coef of x-variables from master. 
 This should ensure higher numric stability while preserving correctness of cut.
 """
-function _adjust_g(subLP::ConnectorLP, g_value)
+function _adjust_g(subLP::AbstractConnectorLP, g_value)
     return ceil(g_value, digits=subLP.g_round_digits) 
 end
 
 
 """
-    _adjust_optcut_constant(constvalue, optL2_risk, subLP::ConnectorLP, params::GBCparam)
+    _adjust_optcut_constant(constvalue, optL2_risk, subLP::AbstractConnectorLP, params::GBCparam)
 
 Numerically savely adjust the constant term of the GBC optimality cut.  
 """
-function _adjust_optcut_constant(constvalue, optL2_risk, subLP::ConnectorLP, params::GBCparam)
+function _adjust_optcut_constant(constvalue, optL2_risk, subLP::AbstractConnectorLP, params::GBCparam)
     num_tol = 10e-2  # TODO_: Again, hard coded numerics
     if params.integer_obj
         rounded_constvalue = round(Float64(constvalue))
@@ -1133,4 +1586,4 @@ function _adjust_optcut_constant(constvalue, optL2_risk, subLP::ConnectorLP, par
 end
 
 
-Base.show(io::IO, conLP::ConnectorLP) = print(io, "ConnectorLP_$(name(conLP.sub_solver))")
+Base.show(io::IO, conLP::AbstractConnectorLP) = print(io, "$(nameof(typeof(conLP)))_$(name(conLP.sub_solver))")

@@ -90,8 +90,9 @@ Base.showerror(io::IO, err::NumericalIssueException) = print(io, err.message)
 
 When `integer_obj=true`, round an objective-derived value to its nearest
 integer only if it is already within the numerical tolerance.  Objective
-values that are not close to an integer are left unchanged; integer-objective
-mode must not turn a small, genuinely fractional value into one unit.
+values that are not close to an integer are left unchanged (with a warning);
+integer-objective mode must not turn a small, genuinely fractional value into
+one unit.  Without `integer_obj`, the value is returned unchanged.
 """
 const INTEGER_OBJECTIVE_ROUND_TOL = 1e-4
 
@@ -112,8 +113,12 @@ function _round_integer_objective_if_close(
         end
         return Float64(integer_value)
     end
+    @warn "$(sub_name): $(description) = $(value_float) is not within $(INTEGER_OBJECTIVE_ROUND_TOL) of an integer although integer_objective = true; it is not rounded." maxlog = 10
     return value_float
 end
+
+"""Objective values of two stored follower solutions are equal (relative tolerance 1e-6)."""
+_same_objective_value(a, b) = abs(Float64(a) - Float64(b)) <= 1e-6 * max(1.0, abs(Float64(a)), abs(Float64(b)))
 
 struct MibSFailureException <: Exception
     message::String
@@ -210,25 +215,82 @@ end
 
 
 """
-    separation!(sub_solver::SubSolver, sval, gvals, kvals::Dict, param::SolverParam, time_limit)
+    separation!(sub_solver::SubSolver, sval, gvals, leader_weight, kvals::Dict, param::SolverParam, time_limit)
 
-Solves the sub_problem as separation problem for the Benders sub_problem in GBC generation.
-When implementing the function, you can assume that 'gvals' and 'kvals' are non negative. 
+Pricing problem of the GBC connector LP: find a follower solution `y` (all resources
+available) that minimizes
+
+    gvals · c(y) + leader_weight · r(y) + Σ_a kvals[a] · y_a,
+
+where `c` is the follower objective and `r` the follower's contribution to the leader
+objective. `gvals` and `kvals` are nonnegative. `leader_weight` is currently 1 (optimality
+cuts) or 0 (feasibility cuts, only called if `supports_zero_leader_weight(sub_solver)`).
 
 # Arguments
-
-- 'svals::SubSolver': The current value of the estimation for the objective term in master.
-- 'gvals': The scaling factor for the cost solution.
-- 'kvals': Mapping of resource to price.
-- 'param::SolverParam': Parameters passed down from the main solver.
-- 'time_limit': The time limit for this subroutine. If exceeded, throws a 'TimeoutException'.
+- `sval`: value of `s` at the current connector point; the solution is violated iff the
+  minimum is below `sval`.
+- `gvals`: weight of the follower objective.
+- `leader_weight`: weight of the leader contribution.
+- `kvals`: price of each resource.
+- `param::SolverParam`: parameters of the calling solver.
+- `time_limit`: time limit in seconds. If exceeded, throw a `TimeoutException`.
 
 # Returns
-- 'sub_solver': The SubSolution found
+A `SubSolution`: `vio`, `r(y)` (`obj_first_level`), `c(y)` (`obj_second_level`), the minimum
+(`obj_compare`) and the resources used by `y`. Store `r(y)` and `c(y)` with
+`_round_integer_objective_if_close`.
+
+# Subsolvers without `leader_weight`
+A subsolver may instead implement the form without the leader weight,
+`separation!(sub_solver, sval, gvals, kvals, param, time_limit)`, which minimizes
+`gvals · c(y) + r(y) + Σ_a kvals[a] · y_a`. It is called for `leader_weight = 1`; a call with
+another leader weight throws an `ArgumentError`. Such a subsolver must not return `true` in
+`supports_zero_leader_weight`.
 """
-function separation!(sub_solver::SubSolver, sval, gvals, kvals::Dict, param::SolverParam, time_limit)
-    error("You need to implement the separation procedure for your own SubSolver!")
+# Fallback for subsolvers without the form with leader_weight. Only the subsolver argument is
+# typed, so that any method of a subsolver type is more specific (no ambiguity).
+function separation!(sub_solver::SubSolver, sval, gvals, leader_weight, kvals, param, time_limit)
+    if applicable(separation!, sub_solver, sval, gvals, kvals, param, time_limit)
+        isone(leader_weight) && return separation!(sub_solver, sval, gvals, kvals, param, time_limit)
+        throw(ArgumentError(
+            "Subsolver $(name(sub_solver)) implements separation! without the leader_weight argument, " *
+            "which supports only leader_weight = 1, not $(leader_weight). Implement " *
+            "separation!(sub_solver, sval, gvals, leader_weight, kvals, params, time_limit), or return " *
+            "false in supports_zero_leader_weight.",
+        ))
+    end
+    error("You need to implement the separation procedure for your own SubSolver $(name(sub_solver)): " *
+          "separation!(sub_solver, sval, gvals, leader_weight, kvals, params, time_limit).")
 end
+
+"""
+    _check_separation_signature(sub_solver)
+
+Throw an `ArgumentError` if the subsolver reports `supports_zero_leader_weight` but only
+implements `separation!` without the leader weight.
+"""
+function _check_separation_signature(sub_solver::SubSolver)
+    supports_zero_leader_weight(sub_solver) || return nothing
+    args = (Any, Any, Any, Dict{Any,Float64}, SolverParam, Float64)
+    own = which(separation!, Tuple{typeof(sub_solver),args...})
+    generic = which(separation!, Tuple{SubSolver,args...})  # dispatches to the form without leader_weight
+    own !== generic && return nothing
+    throw(ArgumentError(
+        "Subsolver $(name(sub_solver)) returns true in supports_zero_leader_weight, but implements " *
+        "separation! without the leader_weight argument. Implement " *
+        "separation!(sub_solver, sval, gvals, leader_weight, kvals, params, time_limit).",
+    ))
+end
+
+"""
+    supports_zero_leader_weight(sub_solver::SubSolver)
+
+Return `true` if `separation!` accepts `leader_weight = 0` (default: `false`). GBC then
+generates feasibility cuts without bounding the connector LP: from an unbounded ray of the
+dual connector, or from phase 1 of the primal connector. Otherwise it bounds `s` by
+`infinity_num` and prices with `leader_weight = 1`.
+"""
+supports_zero_leader_weight(::SubSolver) = false
 
 
 """

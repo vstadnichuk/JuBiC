@@ -6,7 +6,8 @@ using JSON
 import MathOptInterface as MOI
 using Base.Threads
 
-const GBC_CONNECTOR_TIMEOUT_BUFFER = 1.0
+# seconds the separation of a master candidate may run past the GBC time limit
+const GBC_SEPARATION_GRACE = 2.0
 
 function _request_gurobi_master_termination!(cb_data, reason::AbstractString)
     try
@@ -22,13 +23,6 @@ function _set_gbc_timeout_status!(stats, status::AbstractString)
     stats.data["GBCStatus"] = status
     stats.data["Opt_status_override"] = status
     return nothing
-end
-
-function _is_global_gbc_timeout(failure)
-    failure.err isa TimeoutException || return false
-    message = failure.err.message
-    return occursin("GBC global time limit", message) ||
-           occursin("GBC separation cancelled after the global time limit", message)
 end
 
 function _write_numerical_diagnostic(param, err::NumericalIssueException, bt)
@@ -113,6 +107,7 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
     check(master, param)
     for sub in subs
         check(sub, param)
+        _check_separation_signature(sub)
     end
 
     # add subObj variables, one for each sub_problem, to the master, and add them to objective
@@ -172,12 +167,6 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
     # set time limit and number of threads
     true_runtime = max(0.0, deadline - time())
     set_time_limit_sec(master.model, true_runtime)
-    # Reserve a small margin for callback unwinding and model cleanup.  The
-    # callback will request native termination if it is entered in this
-    # buffer, and no ConnectorLP separation will be started.
-    if true_runtime <= GBC_CONNECTOR_TIMEOUT_BUFFER
-        _set_gbc_timeout_status!(param.stats, "Timeout")
-    end
     set_attribute(master.model, MOI.NumberOfThreads(), master_threads)
     set_seed!(master.model, param.solver, get_seed(param))
     _apply_linking_branching_rule!(master.model, master.link_vars, param)
@@ -189,6 +178,11 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
     msol_cuts_mapping = Dict()  # a mapping of master solution to found lazy constraints
     msol_cuts_mapping_blc = Dict()  # a mapping of master solution to found lazy blc constraints. They are only generated if BlC coef. are automatically computed in subroutine
     msol_subobj_mapping = Dict()  # for each master solution, store per subproblem which subObj values were already separated
+    # per master solution and subproblem: the subproblem's value, or `nothing` if it is infeasible
+    msol_subvalue_mapping = Dict()
+    # best master solution whose subproblems were all separated: its true objective and all master values
+    verified = Dict{Symbol,Any}(:value => Inf, :values => nothing, :objective => objective_function(master.model))
+    master.incumbent_override[] = nothing
     callback_lock = ReentrantLock()
     worker_locks = [ReentrantLock() for _ in 1:parallel_workers]
     if true_runtime > 0
@@ -200,7 +194,8 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
             # distinct connectors inside one callback.
             lock(callback_lock)
             try
-                gbc_callback_function(cb, master, names, clps, subObj, msol_cuts_mapping, msol_cuts_mapping_blc, msol_subobj_mapping, param, deadline, worker_locks)
+                gbc_callback_function(cb, master, names, clps, subObj, msol_cuts_mapping, msol_cuts_mapping_blc, msol_subobj_mapping, param, deadline, worker_locks;
+                    msol_subvalue_mapping=msol_subvalue_mapping, verified=verified)
             finally
                 unlock(callback_lock)
             end
@@ -246,12 +241,12 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
         end
 
         # collect whatever information is still available from the master after the interrupted solve
+        reported_opt = nothing
         try
-            if primal_status(master.model) == MOI.FEASIBLE_POINT
-                mobj = objective_value(master.model)
-                xsol = Dict(a => value(master.link_vars[a]) for a in master.A)
-                print_solution_to_file(mobj, xsol, param)
-                new_stat!(param.stats, "Opt", mobj)
+            reported_opt = _report_gbc_incumbent!(master, subObj, names, msol_subvalue_mapping, verified, param)
+            if !isnothing(reported_opt)
+                print_solution_to_file(reported_opt, _gbc_xsol(master), param)
+                new_stat!(param.stats, "Opt", reported_opt)
             end
         catch err
             @warn "Could not recover a master incumbent after interrupted GBC solve: $(sprint(showerror, err))"
@@ -267,7 +262,7 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
             new_stat!(param.stats, "runtime", param.runtime)
         end
         try
-            new_stat!(param.stats, "gap", JuMP.relative_gap(master.model))
+            new_stat!(param.stats, "gap", isnothing(reported_opt) ? Inf : _gbc_relative_gap(master, reported_opt))
         catch
             new_stat!(param.stats, "gap", Inf)
         end
@@ -280,18 +275,27 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
         # print solution and collected data
         print_collected_cuts(param, msol_cuts_mapping)
         print_collected_cuts(param, msol_cuts_mapping_blc; filename="mastercuts_blc.txt")
+        reported_opt = nothing
+        optimal = termination_status(master.model) in (MOI.OPTIMAL, MOI.LOCALLY_SOLVED)
         if termination_status(master.model) == MOI.OPTIMAL || termination_status(master.model) == MOI.LOCALLY_SOLVED || termination_status(master.model) == MOI.TIME_LIMIT || termination_status(master.model) == MOI.INTERRUPTED
             if primal_status(master.model) == MOI.FEASIBLE_POINT
                 try
-                    mobj = objective_value(master.model)
-                    xsol = Dict(a => value(master.link_vars[a]) for a in master.A)
-                    @debug "The master objective is $(mobj) and solution is $(xsol)."
-                    print_solution_to_file(mobj, xsol, param)
-                    new_stat!(param.stats, "Opt", mobj)
+                    # without proven optimality, the incumbent may not have been separated
+                    mobj = optimal ? objective_value(master.model) :
+                           _report_gbc_incumbent!(master, subObj, names, msol_subvalue_mapping, verified, param)
+                    if !isnothing(mobj)
+                        reported_opt = mobj
+                        xsol = _gbc_xsol(master)
+                        @debug "The master objective is $(mobj) and solution is $(xsol)."
+                        print_solution_to_file(mobj, xsol, param)
+                        new_stat!(param.stats, "Opt", mobj)
+                    end
 
                     # print full MIP solution to file
                     if should_write_output_logs(param)
-                        solution = Dict(JuMP.name(x) => JuMP.value(x) for x in all_variables(master.model))
+                        solution = isnothing(master.incumbent_override[]) ?
+                            Dict(JuMP.name(x) => JuMP.value(x) for x in all_variables(master.model)) :
+                            Dict(JuMP.name(x) => v for (x, v) in master.incumbent_override[])
                         write(param.output_folder_path*"/full_master_solution.json", JSON.json(solution))
                     end
                 catch err
@@ -315,7 +319,8 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
         # save run data to statistics
         new_stat!(param.stats, "runtime", solve_time(master.model))
         try
-            new_stat!(param.stats, "gap", JuMP.relative_gap(master.model))
+            new_stat!(param.stats, "gap", optimal ? JuMP.relative_gap(master.model) :
+                                          isnothing(reported_opt) ? Inf : _gbc_relative_gap(master, reported_opt))
         catch
             new_stat!(param.stats, "gap", Inf)
         end
@@ -370,6 +375,18 @@ function init_connectorLPs(subs, link_vars, subObjs, param::GBCparam)
 end
 
 """
+    _warn_legacy_pareto(pareto::ParetoCut)
+
+`PARETO_OPTIMALITY_AND_FEASIBILITY` is a legacy setting: Pareto refinement of feasibility cuts is
+not supported, and the setting acts as `PARETO_OPTIMALITY_ONLY`.
+"""
+function _warn_legacy_pareto(pareto::ParetoCut)
+    pareto == PARETO_OPTIMALITY_AND_FEASIBILITY &&
+        @warn "PARETO_OPTIMALITY_AND_FEASIBILITY is a legacy setting: Pareto refinement of feasibility cuts is not supported, so it acts as PARETO_OPTIMALITY_ONLY."
+    return nothing
+end
+
+"""
     build_connectorLP(sub::SubSolver, link_vars_master::Dict, subObj, parameter::GBCparam)
 
 Generate the ConnectorLP objects that form the Benders subproblems within our hierarchical decomposition.
@@ -395,28 +412,7 @@ function build_connectorLP(sub::SubSolver, link_vars_master::Dict, subObjvar, pa
         (() -> get_next_optimizer(parameter.solver))
     myLP = Model(optimizer_factory)
     set_seed!(myLP, parameter.solver, get_seed(parameter))
-    s_bound = isnothing(parameter.connector_s_bound) ?
-        parameter.infinity_num : parameter.connector_s_bound
-    s_bound > 0 || error("ConnectorLP s-bound must be positive, got $(s_bound) for subproblem $(name(sub)).")
-    @debug "Using ConnectorLP s upper bound $(s_bound) for subproblem $(name(sub))."
-    @variable(myLP, s <= s_bound)
-    @variable(myLP, k[sub.A] >= 0)
-    @variable(myLP, 0 <= g <= parameter.infinity_num)
-
-    # set number of threads
-    set_attribute(myLP, MOI.NumberOfThreads(), _connector_thread_count(parameter))
-
-    # TODO: This parameter combination seems to fix some numeric issues. Seems to have only necglectable impact on runtime
-    if parameter.solver isa GurobiSolver
-        set_optimizer_attribute(myLP, "NumericFocus", 3)
-        set_optimizer_attribute(myLP, "CrossoverBasis", 1)
-        set_optimizer_attribute(myLP, "Method", 2)
-        set_optimizer_attribute(myLP, "DualReductions", 0)
-        set_optimizer_attribute(myLP, "BarHomogeneous", 1)
-    end
-
-    # disable output of LP
-    set_silent(myLP)
+    _configure_connector_optimizer!(myLP, parameter.solver)
 
     # calculate a bound on the big M coefficients
     lbm = compute_lower_bound_master_contribution(sub, parameter, timelimit)
@@ -432,8 +428,40 @@ function build_connectorLP(sub::SubSolver, link_vars_master::Dict, subObjvar, pa
             optimizer_factory=optimizer_factory)
     end
 
-    # build ConnectorLP obj
+    if parameter.connector == :primal
+        return ConnectorLPPrimal(myLP, sub.A, link_vars_master, sub, lbm, blc_generator, parameter.g_round_digit)
+    elseif parameter.connector == :combinatorial
+        return ConnectorCombinatorial(myLP, sub.A, link_vars_master, sub, lbm, blc_generator, parameter.g_round_digit,
+            parameter.combinatorial_cover == :incremental)
+    end
+
+    # The dual connector has no bounds on s and g: the row of the follower optimum bounds it
+    # in optimality cuts, and feasibility cuts use its ray (or a temporary bound on s).
+    @variable(myLP, s)
+    if !isnothing(parameter.connector_s_bound)
+        parameter.connector_s_bound > 0 || error("ConnectorLP s-bound must be positive, got $(parameter.connector_s_bound) for subproblem $(name(sub)).")
+        set_upper_bound(s, parameter.connector_s_bound)
+    end
+    @variable(myLP, k[sub.A] >= 0)
+    @variable(myLP, g >= 0)
     return ConnectorLP(myLP, sub.A, link_vars_master, sub, lbm, blc_generator, Vector{ConSubsolCut}(), parameter.g_round_digit, Dict{Symbol,Any}())
+end
+
+"""
+    _configure_connector_optimizer!(lp, solver)
+
+Solver settings of a connector LP. `set_optimizer` drops them, so they are set again after
+the connector is bound to its worker environment.
+"""
+function _configure_connector_optimizer!(lp::Model, solver::SolverWrapper)
+    set_attribute(lp, MOI.NumberOfThreads(), 1)
+    if solver isa GurobiSolver
+        # an unbounded dual connector must report UNBOUNDED with a ray (feasibility cuts)
+        set_optimizer_attribute(lp, "DualReductions", 0)
+        set_optimizer_attribute(lp, "InfUnbdInfo", 1)
+    end
+    set_silent(lp)
+    return nothing
 end
 
 """Rebind worker-side models before the first threaded callback invocation."""
@@ -447,6 +475,7 @@ function _assign_gurobi_worker_models!(master, subs, clps, solver::GurobiSolver,
         # here also handles models constructed by an older/custom constructor.
         set_optimizer(con.lp, worker_factory)
         set_seed!(con.lp, solver, seed)
+        _configure_connector_optimizer!(con.lp, solver)
         # MIP-based follower subsolvers own a JuMP model that must be rebound
         # to the worker environment. Algorithmic subsolvers such as AStarSolver
         # do not own a mip_model; their connector LP is still rebound above.
@@ -533,6 +562,8 @@ function _local_gbc_param(params::GBCparam; runtime=params.runtime)
         params.pareto_band_tolerance,
         params.blc_pareto_band_tolerance,
         params.parallel_subsolvers,
+        params.connector,
+        params.combinatorial_cover,
     )
 end
 
@@ -593,17 +624,120 @@ function _has_cached_subobj_value(mapping::Dict, msolkey, subname, value)
     return _normalize_subobj_cache_value(value) in per_sub[subname]
 end
 
-function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj, msol_cuts_mapping::Dict, msol_cuts_mapping_blc::Dict, msol_subobj_mapping::Dict, parameter::GBCparam, deadline::Real, worker_locks)
+"""
+    _final_gbc_incumbent(master, subObj, sub_names, msol_subvalue_mapping, verified)
+
+The solution GBC reports when the master stopped without proving optimality. A master incumbent
+is reported as is if all its subproblems were separated and their values equal `subObj`.
+Otherwise GBC reports the better one of the incumbent with its true value (if all its
+subproblems were separated) and the best separated solution of the callback. Returns
+`(:master, value)`, `(:verified, value)` or `(:none, nothing)`.
+"""
+function _final_gbc_incumbent(master::Master, subObj, sub_names, msol_subvalue_mapping, verified)
+    master_true = nothing
+    if primal_status(master.model) == MOI.FEASIBLE_POINT
+        mobj = objective_value(master.model)
+        x_vals = Dict(a => value(master.link_vars[a]) for a in master.A)
+        round_master_solution(x_vals)
+        msolkey = key_master_sol(x_vals, master.A)
+        subobj_values = Dict(n => value(subObj[n]) for n in sub_names)
+        master_true = _true_master_value(get(msol_subvalue_mapping, msolkey, nothing), sub_names, mobj, subobj_values)
+        if !isnothing(master_true) && abs(master_true - mobj) <= 1e-6 * max(1.0, abs(mobj))
+            return (:master, mobj)
+        end
+        per_sub = get(msol_subvalue_mapping, msolkey, nothing)
+        missing_subs = isnothing(per_sub) ? length(sub_names) : count(n -> !haskey(per_sub, n), sub_names)
+        @debug "The final master incumbent has objective $(mobj) and true value $(something(master_true, "unknown")); $(missing_subs) of $(length(sub_names)) subproblems were not separated for it."
+    end
+    if !isnothing(master_true) && master_true <= verified[:value]
+        return (:master, master_true)
+    elseif isfinite(verified[:value])
+        return (:verified, verified[:value])
+    end
+    return (:none, nothing)
+end
+
+"""
+Set `Opt`, the gap and the master's incumbent override from the solution chosen by
+`_final_gbc_incumbent`. Returns the reported objective, or `nothing` without a solution.
+"""
+function _report_gbc_incumbent!(master::Master, subObj, sub_names, msol_subvalue_mapping, verified, param)
+    kind, val = _final_gbc_incumbent(master, subObj, sub_names, msol_subvalue_mapping, verified)
+    reported = primal_status(master.model) == MOI.FEASIBLE_POINT ? objective_value(master.model) : nothing
+    if kind == :master && val == reported
+        return val
+    end
+    param.stats.data["UnverifiedIncumbent"] = 1
+    if kind == :none
+        @info "GBC stopped with a master incumbent whose subproblems were not separated and has no separated solution to report."
+        master.incumbent_override[] = Dict{VariableRef,Float64}()
+        return nothing
+    end
+    @info "GBC stopped with a master incumbent whose subproblems were not separated; it reports $(kind == :master ? "the incumbent" : "the best separated solution") with objective $(val) instead of $(reported)."
+    if kind == :verified
+        master.incumbent_override[] = verified[:values]
+    end
+    return val
+end
+
+_gbc_xsol(master::Master) = isnothing(master.incumbent_override[]) ?
+    Dict(a => value(master.link_vars[a]) for a in master.A) :
+    Dict(a => master.incumbent_override[][master.link_vars[a]] for a in master.A)
+
+function _gbc_relative_gap(master::Master, opt)
+    bound = objective_bound(master.model)
+    iszero(opt) && return iszero(bound) ? 0.0 : Inf
+    return abs(opt - bound) / abs(opt)
+end
+
+function _record_subvalue!(mapping::Dict, msolkey, subname, value)
+    per_sub = get!(mapping, msolkey) do
+        Dict{String,Union{Nothing,Float64}}()
+    end
+    per_sub[subname] = value
+    return nothing
+end
+
+"""
+    _true_master_value(per_sub, sub_names, master_value, subobj_values)
+
+Objective of a master solution with each `subObj` replaced by its subproblem's value; `nothing`
+if a subproblem was not separated for this solution or is infeasible.
+"""
+function _true_master_value(per_sub, sub_names, master_value, subobj_values)
+    isnothing(per_sub) && return nothing
+    total = Float64(master_value)
+    for n in sub_names
+        v = get(per_sub, n, nothing)
+        isnothing(v) && return nothing
+        total += v - Float64(subobj_values[n])
+    end
+    return total
+end
+
+# Keep the best master solution whose subproblems were all separated: GBC reports it if the
+# run ends with an incumbent that was not separated.
+function _track_verified_solution!(cb_data, master::Master, sub_names, subObj_val, msol_subvalue_mapping, msolkey, verified)
+    isnothing(verified) && return nothing
+    master_value = JuMP.value(v -> callback_value(cb_data, v), verified[:objective])
+    true_value = _true_master_value(get(msol_subvalue_mapping, msolkey, nothing), sub_names, master_value, subObj_val)
+    (isnothing(true_value) || true_value >= verified[:value]) && return nothing
+    verified[:value] = true_value
+    verified[:values] = Dict{VariableRef,Float64}(v => callback_value(cb_data, v) for v in all_variables(master.model))
+    return nothing
+end
+
+function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj, msol_cuts_mapping::Dict, msol_cuts_mapping_blc::Dict, msol_subobj_mapping::Dict, parameter::GBCparam, deadline::Real, worker_locks;
+                               msol_subvalue_mapping::Dict=Dict(), verified=nothing)
     # x are the linking variables and clps the connectors (one for each sub)
     # subObj are the obj. vars. in master (for each sub)
 
-    # Do not start another separation after the global deadline.  Returning
-    # normally lets Gurobi terminate through its own time-limit machinery.
-    if deadline - time() <= GBC_CONNECTOR_TIMEOUT_BUFFER
-        _set_gbc_timeout_status!(parameter.stats, "Timeout")
-        _request_gurobi_master_termination!(cb_data, "the one-second connector timeout buffer was reached")
-        return
-    end
+    # Gurobi accepts a candidate for which the callback adds no violated cut, so every candidate
+    # is separated, even shortly before the deadline: separation may run up to
+    # GBC_SEPARATION_GRACE seconds past it. If a subproblem does not finish by then, GBC stops
+    # with status Timeout_Submodel and reports the best separated solution (see
+    # `_final_gbc_incumbent`).
+    separation_deadline = deadline + GBC_SEPARATION_GRACE
 
     status = callback_node_status(cb_data, master.model)
     if status == MOI.CALLBACK_NODE_STATUS_FRACTIONAL
@@ -651,6 +785,14 @@ function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj,
                 push!(pending, (idx, con, subname, current_subobj))
             end
 
+            # set when a subproblem of this candidate stays unseparated because of the deadline
+            deadline_hit = false
+            if time() >= separation_deadline && !isempty(pending)
+                deadline_hit = true
+                _set_gbc_timeout_status!(parameter.stats, "Timeout_Submodel")
+                empty!(pending)
+            end
+
             results = Vector{Any}(undef, length(pending))
             task_errors = Vector{Any}(undef, length(pending))
             fill!(task_errors, nothing)
@@ -680,7 +822,7 @@ function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj,
                                 task_errors[res_idx] = (
                                     subname=subname,
                                     current_subobj=current_subobj,
-                                    err=TimeoutException("GBC separation cancelled after the global time limit was reached."),
+                                    err=TimeoutException("GBC separation cancelled after the separation deadline (time limit + grace) was reached."),
                                     bt=nothing,
                                     worker_id=worker_id,
                                     phase=phase,
@@ -692,15 +834,15 @@ function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj,
                             lock(worker_locks[worker_id])
                             worker_locked = true
                             phase = "check_deadline"
-                            remaining_time = deadline - time()
-                            if remaining_time <= GBC_CONNECTOR_TIMEOUT_BUFFER
+                            remaining_time = separation_deadline - time()
+                            if remaining_time <= 0
                                 Threads.atomic_xchg!(abort_separation, true)
                                 Threads.atomic_xchg!(timeout_observed, true)
                                 phase = "deadline_reached"
                                 task_errors[res_idx] = (
                                     subname=subname,
                                     current_subobj=current_subobj,
-                                    err=TimeoutException("GBC global time limit reached before separating connector $(subname)."),
+                                    err=TimeoutException("GBC separation deadline (time limit + grace) reached before separating connector $(subname)."),
                                     bt=nothing,
                                     worker_id=worker_id,
                                     phase=phase,
@@ -783,7 +925,7 @@ function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj,
                     # at the global deadline, preserve the timeout meaning for
                     # status reporting and retain the composite error above as
                     # a diagnostic.
-                    if deadline - time() <= GBC_CONNECTOR_TIMEOUT_BUFFER
+                    if time() >= deadline
                         Threads.atomic_xchg!(timeout_observed, true)
                     end
                 end
@@ -799,7 +941,6 @@ function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj,
 
                 failures = [failure for failure in task_errors if !isnothing(failure)]
                 timeout_failures = [failure for failure in failures if failure.err isa TimeoutException]
-                submodel_timeout_failures = [failure for failure in timeout_failures if !_is_global_gbc_timeout(failure)]
                 other_failures = [failure for failure in failures if !(failure.err isa TimeoutException)]
                 if !isempty(other_failures) && !timeout_observed[]
                     for failure in other_failures
@@ -815,46 +956,53 @@ function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj,
                     throw(first(other_failures).err)
                 elseif !isempty(timeout_failures) || abort_separation[] || timeout_observed[]
                     # Never throw a timeout from inside the Gurobi callback.
-                    # Partial cuts are discarded and all spawned tasks have
-                    # already drained because this code follows @sync.
-                    timeout_status = isempty(submodel_timeout_failures) ? "Timeout" : "Timeout_Submodel"
-                    _set_gbc_timeout_status!(parameter.stats, timeout_status)
-                    @debug "GBC separation reached its global time limit; connector tasks drained and no further cuts are submitted."
-                    _request_gurobi_master_termination!(cb_data, "the global GBC time limit was reached after connector separation")
-                    return
+                    # All spawned tasks have already drained because this code
+                    # follows @sync. The cuts of finished tasks are kept.
+                    _set_gbc_timeout_status!(parameter.stats, "Timeout_Submodel")
+                    @debug "GBC separation reached its time limit; connector tasks drained."
+                    deadline_hit = true
                 end
             else
                 for (res_idx, (_, con, subname, current_subobj)) in enumerate(pending)
-                    remaining_time = deadline - time()
-                    if remaining_time <= GBC_CONNECTOR_TIMEOUT_BUFFER
-                        _set_gbc_timeout_status!(parameter.stats, "Timeout")
-                        _request_gurobi_master_termination!(cb_data, "the one-second connector timeout buffer was reached in serial separation")
-                        return
+                    remaining_time = separation_deadline - time()
+                    if remaining_time <= 0
+                        _set_gbc_timeout_status!(parameter.stats, "Timeout_Submodel")
+                        deadline_hit = true
+                        break
                     end
                     local_param = parameter.parallel_separation ? _local_gbc_param(parameter; runtime=remaining_time) : parameter
                     result_ref = Ref{Any}(nothing)
-                    cuttime = @elapsed begin
-                        feas, cut, bigMcut, pobj = genBenders_cut!(con, x_vals, local_param, remaining_time)
-                        result_ref[] = (
-                            subname=subname,
-                            current_subobj=current_subobj,
-                            feas=feas,
-                            cut=cut,
-                            bigMcut=bigMcut,
-                            pobj=pobj,
-                            stats=(parameter.parallel_separation ? local_param.stats : nothing),
-                        )
+                    try
+                        cuttime = @elapsed begin
+                            feas, cut, bigMcut, pobj = genBenders_cut!(con, x_vals, local_param, remaining_time)
+                            result_ref[] = (
+                                subname=subname,
+                                current_subobj=current_subobj,
+                                feas=feas,
+                                cut=cut,
+                                bigMcut=bigMcut,
+                                pobj=pobj,
+                                stats=(parameter.parallel_separation ? local_param.stats : nothing),
+                            )
+                        end
+                        base_result = result_ref[]
+                        results[res_idx] = (; base_result..., cuttime=cuttime)
+                    catch err
+                        # never throw a timeout from inside the Gurobi callback
+                        err isa TimeoutException || rethrow()
+                        _set_gbc_timeout_status!(parameter.stats, "Timeout_Submodel")
+                        deadline_hit = true
+                        break
                     end
-                    base_result = result_ref[]
-                    results[res_idx] = (; base_result..., cuttime=cuttime)
                 end
             end
 
-            for result in results
+            for result in (results[i] for i in eachindex(results) if isassigned(results, i))
                 if !isnothing(result.stats)
                     _merge_parallel_gbc_stats!(parameter.stats, result.stats)
                 end
                 _cache_subobj_value!(msol_subobj_mapping, msolkey, result.subname, result.current_subobj)
+                _record_subvalue!(msol_subvalue_mapping, msolkey, result.subname, result.feas ? nothing : Float64(result.pobj))
                 add_stat!(parameter.stats, "SepaTimeCut", result.cuttime)
 
                 if result.feas
@@ -879,9 +1027,15 @@ function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj,
                 end
             end
 
+            _track_verified_solution!(cb_data, master, sub_names, subObj_val, msol_subvalue_mapping, msolkey, verified)
+
             # add lazy cuts to master model
             map(cu -> MOI.submit(master.model, MOI.LazyConstraint(cb_data), cu), lazy)
             map(cu -> MOI.submit(master.model, MOI.LazyConstraint(cb_data), cu), lazy_blc)
+
+            if deadline_hit
+                _request_gurobi_master_termination!(cb_data, "a subproblem did not finish its separation within the time limit")
+            end
 
             # output cuts to file in case of debbug mode
             if should_debbug_print(parameter)

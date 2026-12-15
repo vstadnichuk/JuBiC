@@ -66,12 +66,14 @@ end
 ###### Parameters for GBCsolver, i.e., the generation of Bilevel Lagrangian Cuts ######
 
 """
-Pareto-refinement mode used by GBC and BlCLag cut generation.
+Pareto-refinement mode used by GBC and BlCLag cut generation: `PARETO_NONE` or
+`PARETO_OPTIMALITY_ONLY` (Pareto-optimal optimality cuts). `PARETO_OPTIMALITY_AND_FEASIBILITY` is
+a legacy setting; it acts as `PARETO_OPTIMALITY_ONLY` with a warning.
 """
 @enum ParetoCut begin
     PARETO_NONE  # No Pareto cuts used
-    PARETO_OPTIMALITY_ONLY  # Pareto cuts used only for optimality cuts
-    PARETO_OPTIMALITY_AND_FEASIBILITY  # Pareto cuts used for both optimality and feasibility
+    PARETO_OPTIMALITY_ONLY  # Pareto cuts used for optimality cuts
+    PARETO_OPTIMALITY_AND_FEASIBILITY  # legacy: acts as PARETO_OPTIMALITY_ONLY
 end
 
 function Base.string(po::ParetoCut)
@@ -112,13 +114,50 @@ struct GBCparam <: SolverParam
     trim_coeff::Bool  # if true, use the bound on cut coefficients to also cutoff k-coeff. and big M generated from BlC-coefficients
 
     infinity_num::Any  # Number used in subroblems to add sufisticated lower and upper bounds. Set it to some positiv value that can be considered infinity in your problem
-    connector_s_bound::Any  # Optional explicit upper bound for ConnectorLP's s variable; nothing uses infinity_num
+    connector_s_bound::Any  # Optional permanent upper bound on s of the dual connector; nothing: no bound
     g_round_digit::Int  # A numeric parameter for 'ConnectorLP'. See its documentation for details.
     integer_obj::Bool  # if true, the solver expects integer follower-risk objectives and integerized GBC cuts
     pareto_band_tolerance::Any  # absolute tolerance used to keep the original connector objective fixed during Pareto refinement
     blc_pareto_band_tolerance::Any  # absolute tolerance used to keep the original ConnectorLP_BlC objective fixed during Pareto refinement
     parallel_subsolvers::Integer  # number of follower workers allowed to run concurrently
+    connector::Symbol  # :dual (connector LP solved as the dual), :primal (restricted Dantzig-Wolfe primal) or :combinatorial (closed form and greedy cover, no LP solver)
+    combinatorial_cover::Symbol  # :combinatorial connector only: :incremental (keep the cover between rounds) or :rebuild
 end
+
+const CONNECTOR_KINDS = (:dual, :primal, :combinatorial)
+const COMBINATORIAL_COVER_KINDS = (:incremental, :rebuild)
+
+function _check_connector_kind(connector::Symbol)
+    connector in CONNECTOR_KINDS ||
+        throw(ArgumentError("Unknown connector $(connector). Supported: $(join(CONNECTOR_KINDS, ", "))."))
+    return connector
+end
+
+function _check_combinatorial_cover(cover::Symbol)
+    cover in COMBINATORIAL_COVER_KINDS ||
+        throw(ArgumentError("Unknown combinatorial_cover $(cover). Supported: $(join(COMBINATORIAL_COVER_KINDS, ", "))."))
+    return cover
+end
+
+# Full positional constructor without the cover of the combinatorial connector (incremental).
+GBCparam(solver, debbug_out, output_folder_path, file_format_output, stats::RunStats, runtime, seed,
+         threads_master, threads_sub_con, parallel_separation::Bool, pareto::ParetoCut, warmstart, bigMwithLC,
+         trim_coeff, infinity_num, connector_s_bound, g_round_digit::Int, integer_obj::Bool,
+         pareto_band_tolerance, blc_pareto_band_tolerance, parallel_subsolvers::Integer, connector::Symbol) =
+    GBCparam(solver, debbug_out, output_folder_path, file_format_output, stats, runtime, seed,
+        threads_master, threads_sub_con, parallel_separation, pareto, warmstart, bigMwithLC, trim_coeff,
+        infinity_num, connector_s_bound, g_round_digit, integer_obj, pareto_band_tolerance,
+        blc_pareto_band_tolerance, parallel_subsolvers, connector, :incremental)
+
+# Full positional constructor without the connector kind (dual connector).
+GBCparam(solver, debbug_out, output_folder_path, file_format_output, stats::RunStats, runtime, seed,
+         threads_master, threads_sub_con, parallel_separation::Bool, pareto::ParetoCut, warmstart, bigMwithLC,
+         trim_coeff, infinity_num, connector_s_bound, g_round_digit::Int, integer_obj::Bool,
+         pareto_band_tolerance, blc_pareto_band_tolerance, parallel_subsolvers::Integer) =
+    GBCparam(solver, debbug_out, output_folder_path, file_format_output, stats, runtime, seed,
+        threads_master, threads_sub_con, parallel_separation, pareto, warmstart, bigMwithLC, trim_coeff,
+        infinity_num, connector_s_bound, g_round_digit, integer_obj, pareto_band_tolerance,
+        blc_pareto_band_tolerance, parallel_subsolvers, :dual)
 
 function GBCparam(
     solver,
@@ -140,6 +179,8 @@ function GBCparam(
     integer_obj::Bool=false;
     connector_s_bound=nothing,
     parallel_subsolvers=1,
+    connector::Symbol=:dual,
+    combinatorial_cover::Symbol=:incremental,
 )
     return GBCparam(
         solver,
@@ -163,6 +204,8 @@ function GBCparam(
         1e-4,
         1e-4,
         parallel_subsolvers,
+        _check_connector_kind(connector),
+        _check_combinatorial_cover(combinatorial_cover),
     )
 end
 
@@ -230,6 +273,8 @@ function GBCparam(
     blc_pareto_band_tolerance;
     connector_s_bound=nothing,
     parallel_subsolvers=1,
+    connector::Symbol=:dual,
+    combinatorial_cover::Symbol=:incremental,
 )
     return GBCparam(
         solver,
@@ -253,6 +298,8 @@ function GBCparam(
         pareto_band_tolerance,
         blc_pareto_band_tolerance,
         parallel_subsolvers,
+        _check_connector_kind(connector),
+        _check_combinatorial_cover(combinatorial_cover),
     )
 end
 

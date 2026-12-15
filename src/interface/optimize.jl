@@ -45,7 +45,7 @@ function _params(s::GBC, wrapper, folder, stats)
         s.time_limit, s.seed, s.threads_master, s.threads_sub, s.parallel_separation,
         s.pareto, s.warmstart, s.big_m_with_lc, s.trim_coeff, s.infinity, s.connector_s_bound,
         s.g_round_digit, s.integer_objective, s.pareto_band_tolerance, s.blc_pareto_band_tolerance,
-        s.parallel_subsolvers,
+        s.parallel_subsolvers, _check_connector_kind(s.connector), _check_combinatorial_cover(s.combinatorial_cover),
     )
 end
 
@@ -101,6 +101,15 @@ function _read_leader_values(compiled::CompiledModel)
     values = Dict{VariableRef,Float64}()
     model = _master_model(compiled.instance)
     (isnothing(model) || isempty(compiled.leader_map)) && return values
+    master = compiled.instance.master
+    if master isa Master && !isnothing(master.incumbent_override[])
+        override = master.incumbent_override[]
+        isempty(override) && return values
+        for (user_var, compiled_var) in compiled.leader_map
+            values[user_var] = override[compiled_var]
+        end
+        return values
+    end
     try
         primal_status(model) == MOI.FEASIBLE_POINT || return values
         for (user_var, compiled_var) in compiled.leader_map

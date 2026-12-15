@@ -10,12 +10,12 @@ files, with `solver_from_config`. The entry `"solver"` names the solver; all
 other entries are passed as keyword arguments:
 
 ```julia
-solver = solver_from_config(Dict("solver" => "GBC", "time_limit" => 60, "pareto" => "Both"))
+solver = solver_from_config(Dict("solver" => "GBC", "time_limit" => 60, "pareto" => "None"))
 optimize!(model, solver)
 ```
 
-Strings are converted where needed: `"pareto"` accepts `"None"`, `"OPT"` and
-`"Both"`, and `"big_m"`, `"follower"` and `"product"` are converted to symbols.
+Strings are converted where needed: `"pareto"` accepts `"None"` and `"OPT"`
+(and the legacy `"Both"`), and `"big_m"`, `"follower"` and `"product"` are converted to symbols.
 Additional names can be registered with `register_solver!`. This is useful in
 experiment pipelines, where configuration files select solvers by name: a
 registered name can stand for a preconfigured variant or your own solver type,

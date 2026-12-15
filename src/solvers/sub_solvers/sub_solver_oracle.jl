@@ -11,7 +11,8 @@
 #
 #   - `solve_sub_for_x`                        : α = 1, β = 0, k = 0, available = x
 #   - `compute_lower_bound_master_contribution`: α = 0, β = 1, k = 0, all available
-#   - `separation!` (GBC Benders separation)   : α = g, β = 1, k = k, all available
+#   - `separation!` (GBC Benders separation)   : α = g, β = 1, k = k, all available (optimality cuts)
+#                                                 α = 0, β = 0, k = k, all available (feasibility cuts)
 #
 # Bilevel subsolver. The Benders-like separation (`separation_BlC!`, used by
 # BlC with automatic big-M and by GBC with `bigMwithLC = true`) needs follower
@@ -39,7 +40,8 @@ A **single-level** subsolver must return an optimal solution of
     min  follower_weight · c(y) + leader_weight · r(y) + Σ_a resource_costs[a] · y_a
     s.t. y feasible for the follower, and y_a = 0 whenever available[a] == false.
 
-All weights are nonnegative in single-level queries.
+All weights are nonnegative in single-level queries. GBC's separation currently
+sends `leader_weight` 1 (optimality cuts) or 0 (feasibility cuts, `follower_weight = 0`).
 
 A **bilevel** subsolver chooses a set `B` of *blocked* resources among the
 available ones and returns a follower response `y` that is optimal for the
@@ -128,18 +130,18 @@ struct SubSolverOracle{T} <: SubSolver
     A::Vector{T}
     oracle::Union{Nothing,Function}
     bilevel_oracle::Union{Nothing,Function}
-    function SubSolverOracle{T}(name, A, oracle, bilevel_oracle) where {T}
+    zero_leader_weight::Bool  # the single-level function answers queries with leader_weight = 0
+    function SubSolverOracle{T}(name, A, oracle, bilevel_oracle, zero_leader_weight::Bool=true) where {T}
         isnothing(oracle) && isnothing(bilevel_oracle) &&
             throw(ArgumentError("SubSolverOracle $(name) needs a single-level or a bilevel subsolver function."))
-        return new{T}(String(name), A, oracle, bilevel_oracle)
+        return new{T}(String(name), A, oracle, bilevel_oracle, zero_leader_weight)
     end
 end
 
-SubSolverOracle(name, A::Vector{T}, oracle, bilevel_oracle=nothing) where {T} =
-    SubSolverOracle{T}(name, A, oracle, bilevel_oracle)
+SubSolverOracle(name, A::Vector{T}, oracle, bilevel_oracle=nothing; zero_leader_weight::Bool=true) where {T} =
+    SubSolverOracle{T}(name, A, oracle, bilevel_oracle, zero_leader_weight)
 
 const _ORACLE_VALUE_TOLERANCE = 1e-3
-const _ORACLE_OBJ_DIGITS = 4
 
 """Call the single-level function if available, otherwise the bilevel one (`kind = :single`), or the bilevel one (`kind = :bilevel`)."""
 function _query_oracle(sol::SubSolverOracle{T}, follower_weight, leader_weight, kvals, available, time_limit; kind::Symbol=:single) where {T}
@@ -195,15 +197,17 @@ function compute_lower_bound_master_contribution(sol::SubSolverOracle, params::S
     return response.leader_objective
 end
 
-function separation!(sol::SubSolverOracle, sval, gvals, kvals::Dict, params::SolverParam, time_limit)
+supports_zero_leader_weight(sol::SubSolverOracle) = sol.zero_leader_weight && !isnothing(sol.oracle)
+
+function separation!(sol::SubSolverOracle, sval, gvals, leader_weight, kvals::Dict, params::SolverParam, time_limit)
     isnothing(sol.oracle) && error("GBC separation of follower $(sol.name) needs a single-level subsolver function.")
-    response = _query_oracle(sol, gvals, 1.0, kvals, Dict(), time_limit)
+    response = _query_oracle(sol, gvals, leader_weight, kvals, Dict(), time_limit)
     response.feasible || error("The custom subsolver of follower $(sol.name) reported an infeasible separation problem.")
     k_term = sum(Float64(get(kvals, a, 0.0)) * _used_value(response, a) for a in sol.A; init=0.0)
-    opt_obj = gvals * response.follower_objective + response.leader_objective + k_term
+    opt_obj = gvals * response.follower_objective + leader_weight * response.leader_objective + k_term
     is_violate = !(sval < opt_obj + _ORACLE_VALUE_TOLERANCE)
-    r = round(response.leader_objective; digits=_ORACLE_OBJ_DIGITS)
-    c = round(response.follower_objective; digits=_ORACLE_OBJ_DIGITS)
+    r = _round_integer_objective_if_close(response.leader_objective, params, sol.name, "leader value of the pricing solution")
+    c = _round_integer_objective_if_close(response.follower_objective, params, sol.name, "follower value of the pricing solution")
     used = [a for a in sol.A if _used_value(response, a) > 0.5]
     return SubSolution(is_violate, r, c, opt_obj, used)
 end
@@ -218,8 +222,8 @@ function separation_BlC!(sol::SubSolverOracle, sval, kvals::Dict, params::Solver
     k_term = sum(Float64(get(kvals, a, 0.0)) for a in blocked; init=0.0)
     opt_obj = response.follower_objective - k_term
     is_violate = !(sval > opt_obj - _ORACLE_VALUE_TOLERANCE)
-    r = round(response.leader_objective; digits=_ORACLE_OBJ_DIGITS)
-    c = round(response.follower_objective; digits=_ORACLE_OBJ_DIGITS)
+    r = _round_integer_objective_if_close(response.leader_objective, params, sol.name, "leader value of the BlC separation solution")
+    c = _round_integer_objective_if_close(response.follower_objective, params, sol.name, "follower value of the BlC separation solution")
     # For Benders-like cuts, the relevant resources are the ones the follower may NOT use.
     return SubSolution(is_violate, r, c, opt_obj, blocked)
 end

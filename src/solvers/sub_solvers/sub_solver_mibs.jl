@@ -157,11 +157,13 @@ function name(ss::SubSolverMiBS)
     return ss.name
 end
 
-function separation!(sol::SubSolverMiBS, sval, gvals, kvals::Dict, params::SolverParam, time_limit)
+supports_zero_leader_weight(::SubSolverMiBS) = true
+
+function separation!(sol::SubSolverMiBS, sval, gvals, leader_weight, kvals::Dict, params::SolverParam, time_limit)
     var_non_zero_tolerance = 1e-3
 
     k_term = sum(kvals[a] * sol.link_varsC[a] for a in sol.A)
-    new_obj = sol.c_objterm * gvals + sol.r_objterm + k_term
+    new_obj = sol.c_objterm * gvals + leader_weight * sol.r_objterm + k_term
     @objective(Upper(sol.bi_model), Min, new_obj)
 
     try
@@ -188,8 +190,12 @@ function separation!(sol::SubSolverMiBS, sval, gvals, kvals::Dict, params::Solve
 
     is_violate = Bool(!(sval < opt_obj + var_non_zero_tolerance))
     @debug "The violated status of sub $(sol.name) is $(is_violate) as sval=$(sval) and found obj=$(opt_obj)."
-    r = eval_affexpr_by_name(sol.r_objterm, sol.bi_model, solution.all_upper, solution.all_lower)
-    c = eval_affexpr_by_name(sol.c_objterm, sol.bi_model, solution.all_upper, solution.all_lower)
+    r = _round_integer_objective_if_close(
+        eval_affexpr_by_name(sol.r_objterm, sol.bi_model, solution.all_upper, solution.all_lower),
+        params, sol.name, "leader value of the pricing solution")
+    c = _round_integer_objective_if_close(
+        eval_affexpr_by_name(sol.c_objterm, sol.bi_model, solution.all_upper, solution.all_lower),
+        params, sol.name, "follower value of the pricing solution")
     as = indices_where_coeff_pos(solution.all_upper, sol.link_varsC)
     return SubSolution(is_violate, r, c, opt_obj, as)
 end

@@ -560,6 +560,8 @@ function _build_solver_params(solver_name::AbstractString, config::Dict{String,A
             integer_obj,
             connector_s_bound=connector_s_bound,
             parallel_subsolvers=parallel_subsolvers,
+            connector=Symbol(_get_string(config, "connector", "dual")),
+            combinatorial_cover=Symbol(_get_string(config, "combinatorial_cover", "incremental")),
         )
         new_stat!(param.stats, "enable_output_logs", enable_output_logs)
         new_stat!(param.stats, "branching_rule", _get_string(config, "branching_rule", "default"))

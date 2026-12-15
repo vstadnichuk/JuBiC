@@ -12,11 +12,13 @@ For each integer master solution, GBC performs the following operations:
    passed to follower separation.
 2. Each follower subsolver is solved for the current master solution. Follower
    `y`-values are expected to be binary.
-3. If a returned `y`-value is not within `10^-8` of zero or one, JuBiC default MIP subsolver rounds the value to a binary value and
-   reevaluates both follower objective expressions using the rounded vector.
+3. If a returned `y`-value is not within `10^-8` of zero or one, the default
+   MIP subsolver rounds it up to one and reevaluates both follower objective
+   expressions using the rounded vector.
    The returned `y`-values and objective values are consequently consistent.
 4. The connector LP is solved iteratively. A violated follower solution adds a
-   connector constraint of the form
+   connector row (dual connector), a column (primal connector) or a pool entry
+   (combinatorial connector) for the constraint
 
    ```math
    s-\sum_{a\in A'}k_a-\alpha g\le r,
@@ -30,9 +32,12 @@ For each integer master solution, GBC performs the following operations:
    integer only when they are within `10^-4` of that integer. Coefficients are
    integerized as they are inserted into the cut using the conservative rules
    described below.
-6. If Pareto refinement is enabled, it is performed after the initial
-   connector solve. The pre-Pareto connector snapshot is retained so that the
-   standard cut can still be constructed if refinement fails.
+6. With `pareto`, optimality cuts are Pareto-refined: by a hierarchical
+   objective in the same solves (dual connector with Gurobi), by a minimality
+   pass (combinatorial connector), or by a separate Pareto phase (primal
+   connector, and dual connector with other LP solvers). Before a separate
+   phase, the connector solution is retained so that the standard cut can
+   still be constructed if the phase fails.
 
 For HNDP A* separation, connector-based transition costs are checked before
 the labeling search. A negative value with magnitude at most `10^-4` is
@@ -51,16 +56,25 @@ worker owns its follower model and connector state. `parallel_subsolvers` sets
 the worker count; `threads_sub_con` controls follower MIP threads. GBC
 ConnectorLP solver calls use one thread.
 
-## ConnectorLP bound
+## Connector LP
 
-The GBC solver accepts an optional numeric `connector_s_bound` parameter for
-the upper bound of the ConnectorLP variable `s`:
+The connector LP and its three solution methods (`connector = :dual`,
+`:primal`, `:combinatorial`) are described in [Connector LP](connector/index.md).
+The dual connector has no bounds on `s` and `g`; the row of the follower
+optimum, added before the first solve, keeps it bounded. Only feasibility cuts
+of followers whose subsolver cannot price with leader weight 0 bound `s` by
+`infinity`. Feasibility cuts are not Pareto-refined.
+
+Follower objective values in connector rows and columns are not rounded.
+With `integer_obj = true`, a value within `10^-4` of an integer is rounded to
+it. Other values are kept, and a warning is logged.
+
+The optional `connector_s_bound` sets a permanent upper bound on `s` of the dual
+connector:
 
 ```json
 "connector_s_bound": 1000000
 ```
-
-If the parameter is omitted, the configured generic numerical bound is used.
 
 ## Integer-objective mode
 
@@ -79,9 +93,9 @@ master expression is finalized so that the cancellation in a term of the form
 `q(1-x)` is preserved. 
 
 The final integerized optimality-cut constant is rounded to the nearest
-integer by `_adjust_optcut_constant` function inside `ConnectorLP`. If the resulting
-cut cannot be reconciled with the current connector solution, the run receives
-the corresponding numerical warning or numerical status:
+integer by `_adjust_optcut_constant`. If the resulting cut cannot be reconciled
+with the current connector solution, the run receives the corresponding
+numerical warning or numerical status (see below).
 
 ## More Numerical Warnings 
 
@@ -123,16 +137,16 @@ tolerances. The larger estimate is used as the admissible `g`-movement. If the
 current `g` plus this tolerance reaches `g_req`, the repetition is accepted as
 numerically explainable, the duplicate constraint is not added again, and the
 run receives a numerical status. If it cannot be explained, JuBiC raises a
-numerical exception to prevent unresolved cycling.
+numerical exception to prevent unresolved cycling. In feasibility pricing
+(leader weight 0), a repeated follower solution always raises this exception.
 
 ## Pareto-refinement fallback
 
-Pareto refinement constrains the connector's original objective to remain in a
-tolerance band around the value obtained before refinement. If the refined
-connector becomes infeasible or otherwise fails, JuBiC restores the retained
-pre-Pareto snapshot and constructs the standard cut. The run is marked as
-numerically affected even when the master solver subsequently reaches an
-optimal solution.
+A separate Pareto phase keeps the connector objective in a band of
+`pareto_band_tolerance` around its optimal value. If this phase fails, JuBiC
+restores the retained connector solution and constructs the standard cut. The
+run is marked as numerically affected even when the master solver subsequently
+reaches an optimal solution.
 
 ## Status reporting
 
@@ -156,10 +170,20 @@ not by itself prove that the returned point is invalid; it indicates that the
 result passed through a condition requiring numerical fallback or additional
 verification.
 
-For GBC, `Timeout` means that the global GBC runtime was exhausted, including
-the safety buffer used to stop starting new connector separations. The status
-`Timeout_Submodel` is reserved for a connector or follower subsolver that
-actually reaches its own time limit before the global GBC deadline is exhausted.
+For GBC, `Timeout` means that the global GBC runtime was exhausted.
+`Timeout_Submodel` means that a connector or follower subsolver did not finish
+the separation of a master candidate in time.
+
+The master MIP accepts every candidate for which the callback adds no violated
+cut. GBC therefore separates every candidate, also one found shortly before the
+time limit: separation may run up to 2 s (`GBC_SEPARATION_GRACE`) past it. If a
+subproblem does not finish by then, GBC terminates the master with status
+`Timeout_Submodel` (MOI `TIME_LIMIT`). Its incumbent may then not have been
+separated, so GBC reports the best master solution whose subproblems were all
+separated, with its true objective (the master objective with each `subObj`
+replaced by the subproblem value) and the gap to the master bound. If no such
+solution exists, no solution is reported. The statistic `UnverifiedIncumbent`
+is 1 when the master's own incumbent was replaced.
 
 ### Termination status
 

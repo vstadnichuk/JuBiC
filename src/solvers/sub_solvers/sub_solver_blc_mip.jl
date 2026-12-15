@@ -205,13 +205,14 @@ function name(ss::SubSolverBlCJuMP)
     return ss.name
 end
 
-function separation!(sol::SubSolverBlCJuMP, sval, gvals, kvals::Dict, params::SolverParam, time_limit)
-    obj_tolerance = 4
+supports_zero_leader_weight(::SubSolverBlCJuMP) = true
+
+function separation!(sol::SubSolverBlCJuMP, sval, gvals, leader_weight, kvals::Dict, params::SolverParam, time_limit)
     var_non_zero_tolerance = 1e-3
 
     k_term = sum(kvals[a] * sol.link_varsC[a] for a in sol.A)
     k_penalty = sum(var_non_zero_tolerance * sol.link_varsC[a] for a in sol.A)
-    new_obj = sol.c_objterm * gvals + sol.r_objterm + k_term + k_penalty
+    new_obj = sol.c_objterm * gvals + leader_weight * sol.r_objterm + k_term + k_penalty
     @objective(sol.mip_model, Min, new_obj)
 
     try
@@ -228,19 +229,18 @@ function separation!(sol::SubSolverBlCJuMP, sval, gvals, kvals::Dict, params::So
     solve_mip(sol, params, time_limit)
     check_solution_status(sol)
 
-    opt_obj = value(sol.c_objterm * gvals + sol.r_objterm + k_term)
+    opt_obj = value(sol.c_objterm * gvals + leader_weight * sol.r_objterm + k_term)
     @debug "Optimal solution of sub $(sol.name) is $(opt_obj)"
 
     is_violate = Bool(!(sval < opt_obj + var_non_zero_tolerance))
     @debug "The violated status of sub $(sol.name) is $(is_violate) as sval=$(sval) and found obj=$(opt_obj)."
-    r = round(value(sol.r_objterm); digits=obj_tolerance)
-    c = round(value(sol.c_objterm); digits=obj_tolerance)
+    r = _round_integer_objective_if_close(value(sol.r_objterm), params, sol.name, "leader value of the pricing solution")
+    c = _round_integer_objective_if_close(value(sol.c_objterm), params, sol.name, "follower value of the pricing solution")
     as = [a for a in sol.A if value(sol.link_varsC[a]) > 1 - var_non_zero_tolerance]
     return SubSolution(is_violate, r, c, opt_obj, as)
 end
 
 function separation_BlC!(sol::SubSolverBlCJuMP, sval, kvals::Dict, params::SolverParam, time_limit)
-    obj_tolerance = 4
     var_non_zero_tolerance = 1e-3
 
     k_term = sum(kvals[a] * (1 - sol.link_varsC[a]) for a in sol.A)
@@ -267,8 +267,8 @@ function separation_BlC!(sol::SubSolverBlCJuMP, sval, kvals::Dict, params::Solve
 
     is_violate = Bool(!(sval > opt_obj - var_non_zero_tolerance))
     @debug "The violated status of sub $(sol.name) is $(is_violate) as sval=$(sval) and found obj=$(opt_obj)."
-    r = round(value(sol.r_objterm); digits=obj_tolerance)
-    c = round(value(sol.c_objterm); digits=obj_tolerance)
+    r = _round_integer_objective_if_close(value(sol.r_objterm), params, sol.name, "leader value of the BlC separation solution")
+    c = _round_integer_objective_if_close(value(sol.c_objterm), params, sol.name, "follower value of the BlC separation solution")
     as = [a for a in sol.A if value(sol.link_varsC[a]) < 1 - var_non_zero_tolerance]
     return SubSolution(is_violate, r, c, opt_obj, as)
 end

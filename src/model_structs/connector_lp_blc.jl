@@ -12,7 +12,7 @@ struct ConSubsolCut_BlC
 end
 
 function Base.:(==)(scs1::ConSubsolCut_BlC, scs2::ConSubsolCut_BlC)
-    if scs1.objL2 == scs2.objL2 && scs1.objL1 == scs2.objL1
+    if _same_objective_value(scs1.objL2, scs2.objL2) && _same_objective_value(scs1.objL1, scs2.objL1)
         for r1 in scs1.xforbid
             if !(r1 in scs2.xforbid)
                 return false

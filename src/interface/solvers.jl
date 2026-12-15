@@ -33,8 +33,19 @@ JuBiC's generalized Benders cuts solver (the default solver).
 - `partial_decomposition = true`: copy the LP relaxation of each follower into the master.
 - `big_m_with_lc = false`: strengthen cuts with BlC-style coefficients (needs bilevel-capable follower subsolvers).
 - `integer_objective = false`: the follower contributions to the leader objective are integral.
+- `connector = :dual`: how the connector LP of each follower is solved. `:dual` solves the
+  connector LP itself (row generation), `:primal` solves its Dantzig-Wolfe primal (column
+  generation) and reads the cut from the duals, `:combinatorial` computes the cut without
+  an LP solver (closed-form master and greedy cover, pricing with the follower subsolver).
+- `combinatorial_cover = :incremental`: with `connector = :combinatorial`, `:incremental` keeps
+  the cover of the previous round and covers only the new rows while `s` and `g` are unchanged;
+  `:rebuild` computes the greedy cover from scratch in every round.
 - `infinity = 1e9`, `connector_s_bound = nothing`, `g_round_digit = 0`,
   `pareto_band_tolerance = 1e-4`, `blc_pareto_band_tolerance = 1e-4`: numerical settings.
+  `infinity` bounds the connector LP only in feasibility cuts of followers whose subsolver
+  cannot price with leader weight 0 (the Core A* subsolver, and custom subsolvers set with
+  `zero_leader_weight = false`). `connector_s_bound` is an optional permanent upper bound on
+  `s` of the dual connector.
 - `output = OutputOptions()`.
 """
 Base.@kwdef struct GBC <: AbstractJuBiCSolver
@@ -51,6 +62,8 @@ Base.@kwdef struct GBC <: AbstractJuBiCSolver
     trim_coeff::Bool = true
     partial_decomposition::Bool = true
     integer_objective::Bool = false
+    connector::Symbol = :dual
+    combinatorial_cover::Symbol = :incremental
     infinity::Float64 = 1e9
     connector_s_bound::Union{Nothing,Float64} = nothing
     g_round_digit::Int = 0
@@ -198,7 +211,7 @@ function _config_value(key::Symbol, value)
         lookup = Dict("None" => PARETO_NONE, "OPT" => PARETO_OPTIMALITY_ONLY, "Both" => PARETO_OPTIMALITY_AND_FEASIBILITY)
         haskey(lookup, value) || throw(ArgumentError("Unknown pareto setting \"$(value)\". Use None, OPT, or Both."))
         return lookup[value]
-    elseif key in (:big_m, :follower, :product) && value isa AbstractString
+    elseif key in (:big_m, :follower, :product, :connector) && value isa AbstractString
         return Symbol(value)
     elseif key == :output && value isa AbstractDict
         return OutputOptions(; (Symbol(k) => v for (k, v) in value)...)

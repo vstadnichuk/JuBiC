@@ -19,8 +19,15 @@ struct Master{T}
 
     # You can pass a List of Variables or AffineExpressions representing the L2 objective function (as mapping subproblemname->objective). If you do, the solver will try to take advantage of this information
     objL2::Union{Dict{String, <:Any}, Nothing}
+
+    # Set by GBC when the master's incumbent was not separated (time limit): `nothing` (use the
+    # master's values), the values of all master variables of the reported solution, or an
+    # empty Dict (no solution to report).
+    incumbent_override::Base.RefValue{Union{Nothing,Dict{VariableRef,Float64}}}
 end
 
+Master(model, A, link_vars, sub_names, partial_decomposition, objL2) = Master(model, A, link_vars, sub_names,
+    partial_decomposition, objL2, Ref{Union{Nothing,Dict{VariableRef,Float64}}}(nothing))
 Master(model, A, link_vars, sub_names) = Master(model, A, link_vars, sub_names, nothing, nothing)
 Master(model, A, link_vars, sub_names, partial_decomposition) = Master(model, A, link_vars, sub_names, partial_decomposition, nothing)
 

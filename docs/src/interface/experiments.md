@@ -24,7 +24,7 @@ models = [
 
 solvers = [
     "gbc" => GBC(time_limit = 3600),
-    "gbc_pareto_both" => GBC(time_limit = 3600, pareto = PARETO_OPTIMALITY_AND_FEASIBILITY),
+    "gbc_no_pareto" => GBC(time_limit = 3600, pareto = PARETO_NONE),
     "mibs" => MibS(time_limit = 3600),
 ]
 
@@ -39,7 +39,7 @@ example the instance size.
 
 Solvers can also be given as configuration dictionaries, which are read with
 [`solver_from_config`](io.md#Solvers-from-configuration-data), for example
-`"gbc_pareto_both" => Dict("solver" => "GBC", "pareto" => "Both")`.
+`"gbc_no_pareto" => Dict("solver" => "GBC", "pareto" => "None")`.
 
 ## The summary file
 

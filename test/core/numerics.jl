@@ -24,6 +24,7 @@ JuBiC.capacity_linking(s::MockDuplicateSubSolver, a, params::SolverParam) = 1
 JuBiC.compute_lower_bound_master_contribution(s::MockDuplicateSubSolver, params::SolverParam, time_limit) = 0.0
 JuBiC.solve_sub_for_x(s::MockDuplicateSubSolver, xvals, params::SolverParam, time_limit) =
     (true, 0.0, 1.0e9, Dict(a => 0.0 for a in s.A))
+# the form without leader_weight (supported for leader_weight = 1)
 JuBiC.separation!(s::MockDuplicateSubSolver, sval, gvals, kvals::Dict, params::SolverParam, time_limit) =
     SubSolution(true, 0.0, 1000.0, sval - 1.0, [1])
 JuBiC.set_nthreads(s::MockDuplicateSubSolver, n) = nothing
@@ -53,7 +54,9 @@ JuBiC.set_nthreads(s::MockParetoFailureSubSolver, n) = nothing
 """
 GBC: the connector LP (s = 1e9, g = 1e6) regenerates a follower solution that is
 already in the cut pool. The duplicate is not added again and the run is
-flagged as "Numerics", but a valid optimality cut is still returned.
+flagged as "Numerics", but a valid optimality cut is still returned. The row of
+the follower optimum from `solve_sub_for_x` is added to the pool before the
+first connector solve.
 """
 function test_gbc_duplicate_cut()
     A = [1]
@@ -80,7 +83,8 @@ function test_gbc_duplicate_cut()
 
     @test !feas && bigMcut === nothing
     @test pobj ≈ 1.0e9 && cut.constant > 0.0
-    @test length(connector.my_subsolutions) == 1
+    # pool: the duplicated pricing row (once) and the row of the follower optimum
+    @test length(connector.my_subsolutions) == 2
     @test parameter.stats.data["GBCStatus"] == "Numerics"
     @test parameter.stats.data["Opt_status_override"] == "Numerics"
 end

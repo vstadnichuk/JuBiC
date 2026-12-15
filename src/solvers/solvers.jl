@@ -21,6 +21,7 @@ Solve the passed insatnce with our GBCSolver employing hierarchical decompositio
 - 'stats': The statitics collected while solving.
 """
 function solve_instance!(inst::Instance, params::GBCparam)
+    _warn_legacy_pareto(params.pareto)
     logger, io = new_file_logger(
         params.output_folder_path * "/debuglogGBC.txt",
         params.debbug_out;
@@ -79,6 +80,7 @@ Solve the passed insatnce with our BlCLagSolver employing Benders-like decomposi
 - 'stats': The statitics collected while solving.
 """
 function solve_instance!(inst::Instance, params::BlCLagparam)
+    _warn_legacy_pareto(params.pareto)
     logger, io = new_file_logger(
         params.output_folder_path * "/debuglogBlCLag.txt",
         params.debbug_out;

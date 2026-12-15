@@ -4,12 +4,18 @@ import MathOptInterface as MOI
 _gbc() = GBC(time_limit=60.0, threads_master=1, threads_sub=1)
 _blc() = BlC(time_limit=60.0, threads_master=1, threads_sub=1)
 
-"""The simple example with a custom subsolver (GBC) and a custom bilevel subsolver (BlC with automatic big-M)."""
+"""
+The simple example with a custom subsolver (GBC) and a custom bilevel subsolver (BlC with automatic
+big-M). Without partial decomposition, x1 = 0 leaves the follower infeasible, so GBC also sends
+feasibility-cut queries with leader weight 0.
+"""
 function test_custom_subsolvers_solve()
     model, x, y = build_interface_simple_bilevel()
-    set_subsolver(Follower(model, "Sub0"), enumeration_oracle(SIMPLE_FOLLOWER_SOLUTIONS))
-    @test optimize!(model, _gbc()).status == MOI.OPTIMAL
+    log = FollowerQuery[]
+    set_subsolver(Follower(model, "Sub0"), enumeration_oracle(SIMPLE_FOLLOWER_SOLUTIONS; log=log))
+    @test optimize!(model, GBC(time_limit=60.0, threads_master=1, threads_sub=1, partial_decomposition=false)).status == MOI.OPTIMAL
     @test isapprox(objective_value(model), 1; atol=GBC_TEST_OBJ_ATOL)
+    @test any(q -> q.leader_weight == 0, log)
     @test_throws ArgumentError value(model, y[1])          # no follower values without a JuMP model
 
     model, x, y = build_interface_simple_bilevel()

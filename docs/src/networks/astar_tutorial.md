@@ -184,12 +184,15 @@ net = generate_network_instance(Dict("topology" => "sioux_falls", "decision_arcs
 hndp = net.instance
 model = build_hndp_model(hndp)
 for (k, user) in enumerate(hndp.users)
-    set_subsolver(Follower(model, hndp_follower_name(k)), hndp_astar_subsolver(user, hndp))
+    set_subsolver(Follower(model, hndp_follower_name(k)), hndp_astar_subsolver(user, hndp); zero_leader_weight = false)
 end
 optimize!(model, GBC(time_limit = 60.0))
 ```
 
 `build_hndp_model(hndp; subsolver = :astar)` does the same.
+`zero_leader_weight = false` states that the A* search cannot answer the
+queries of GBC's feasibility cuts, which have leader weight 0 (see
+[Custom Subsolvers](../interface/custom_subsolvers.md)).
 
 !!! note
     The implemented A* search requires the objective function of every

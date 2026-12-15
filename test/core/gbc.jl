@@ -3,6 +3,11 @@ import MathOptInterface as MOI
 
 _gbc_test_tempdir() = JuBiC.repo_local_tempdir("tests", "gbc"; prefix="gbc_test")
 
+"""GBC parameters with the given connector."""
+_gbc_param(folder; connector=:dual) =
+    GBCparam(GurobiSolver(), false, folder, "lp", JuBiC.RunStats(), 3600, 42, 8, 8, false, PARETO_OPTIMALITY_ONLY, true,
+        false, true, 1e9, 0, false; connector=connector)
+
 """The simple bilevel example (see `generate_gbc_simple_bilevel_instance`): optimum 1."""
 function test_gbc_simple_bilevel()
     model = generate_gbc_simple_bilevel_instance()
@@ -63,7 +68,92 @@ function test_gbc_feasibility_cuts()
     @test round.(value.(x).data) == [1.0, 1.0]
 end
 
+"""
+Cuts of a connector on a small non-zero-sum instance. The follower picks
+at least one item of a knapsack (`min -v'y`, `w'y <= 4`, `Σ y >= 1`, `y <= x`); the leader pays
+`r'y`. For every leader decision x̄ in turn (the cut pool is kept), the connector value equals the
+optimistic leader value θ(x̄), the optimality cut is tight at x̄ and below θ everywhere, and a
+feasibility cut separates x̄ from all leader decisions with a feasible follower.
+"""
+function test_connector_cuts(connector)
+    A = [1, 2, 3, 4]
+    v, w, r = [5, 4, 3, 2], [3, 2, 2, 1], [1, 6, 2, 7]
+    X = [[(i >> (a - 1)) & 1 for a in A] for i in 0:15]
+    Y = [[(i >> (a - 1)) & 1 for a in A] for i in 1:15]
+    function theta(x)
+        feasible = [y for y in Y if all(y .<= x) && sum(w .* y) <= 4]
+        isempty(feasible) && return nothing
+        best = minimum(-sum(v .* y) for y in feasible)
+        return minimum(sum(r .* y) for y in feasible if -sum(v .* y) == best)
+    end
+
+    master = Model(optimizer)
+    @variable(master, x[A], Bin)
+    @variable(master, theta_var)
+    sub = Model(optimizer)
+    set_silent(sub)
+    @variable(sub, y[A], Bin)
+    @constraint(sub, sum(w[a] * y[a] for a in A) <= 4)
+    @constraint(sub, sum(y) >= 1)
+    follower_obj = @expression(sub, -sum(v[a] * y[a] for a in A))
+    @objective(sub, Min, follower_obj)
+    sub_solver = SubSolverJuMP("SubCuts", sub, A, y, @expression(sub, sum(r[a] * y[a] for a in A)),
+        follower_obj, timelimit -> (false, 0))
+    parameter = _gbc_param(_gbc_test_tempdir(); connector)
+    JuBiC.ensure_worker_envs!(parameter.solver, 1)
+    con = JuBiC.build_connectorLP(sub_solver, Dict(a => x[a] for a in A), theta_var, parameter, 60.0)
+
+    cut_value(cut, xv) = value(z -> xv[findfirst(a -> x[a] == z, A)], cut)
+    failures = String[]
+    for xbar in X
+        feas, cut, _, pobj = JuBiC.genBenders_cut!(con, Dict(a => Float64(xbar[a]) for a in A), parameter, 60.0)
+        truth = theta(xbar)
+        if feas != isnothing(truth)
+            push!(failures, "x=$(xbar): feasibility flag $(feas)")
+        elseif feas
+            cut_value(cut, xbar) < 1 - 1e-6 || push!(failures, "x=$(xbar): feasibility cut does not cut off x")
+            for xv in X
+                !isnothing(theta(xv)) && cut_value(cut, xv) < 1 - 1e-6 &&
+                    push!(failures, "x=$(xbar): feasibility cut cuts off the feasible $(xv)")
+            end
+        else
+            isapprox(pobj, truth; atol=1e-3) || push!(failures, "x=$(xbar): connector value $(pobj) != $(truth)")
+            isapprox(cut_value(cut, xbar), truth; atol=1e-3) || push!(failures, "x=$(xbar): cut not tight")
+            for xv in X
+                t = theta(xv)
+                !isnothing(t) && cut_value(cut, xv) > t + 1e-3 &&
+                    push!(failures, "x=$(xbar): cut $(cut_value(cut, xv)) above θ=$(t) at $(xv)")
+            end
+        end
+    end
+    @test failures == String[]
+end
+
+"""
+At the time limit, the master incumbent x = (0, 0) was not separated. GBC reports the best
+separated solution (x = (1, 0) with true value 6) instead.
+"""
+function test_gbc_time_limit_incumbent()
+    A = [1, 2]
+    mm = Model(optimizer)
+    set_silent(mm)
+    @variable(mm, x[A], Bin)
+    @variable(mm, subObj[["S"]] >= 0)
+    @objective(mm, Min, 1 + x[1] + x[2] + subObj["S"])
+    optimize!(mm)  # x = (0, 0), subObj = 0, objective 1
+    master = Master(mm, A, Dict(a => x[a] for a in A), ["S"])
+    stored = Dict{VariableRef,Float64}(x[1] => 1.0, x[2] => 0.0, subObj["S"] => 4.0)
+    verified = Dict{Symbol,Any}(:value => 6.0, :values => stored)
+
+    @test JuBiC._report_gbc_incumbent!(master, subObj, ["S"], Dict(), verified, _gbc_param(_gbc_test_tempdir())) == 6.0
+    @test JuBiC._gbc_xsol(master) == Dict(1 => 1.0, 2 => 0.0)
+end
+
 @testset "Simple bilevel example" begin test_gbc_simple_bilevel() end
 @testset "Instance files round trip" begin test_gbc_solver_instance_io_roundtrip() end
 @testset "Feasibility cuts" begin test_gbc_feasibility_cuts() end
+@testset "Time limit: unseparated incumbent" begin test_gbc_time_limit_incumbent() end
+@testset "Connector cuts: $(connector)" for connector in (:dual, :primal, :combinatorial)
+    test_connector_cuts(connector)
+end
 @testset "Two followers" begin test_gbc_two_follower() end

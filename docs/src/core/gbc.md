@@ -64,6 +64,34 @@ They are added as linear constraints of the form
 which require the leader to make at least one more resource available to the
 follower.
 
+## Connector LP
+
+The cut for follower ``k`` at a binary master solution ``\bar x`` is built from
+an optimal point ``(s, k, g)`` of the connector LP. With the follower's optimal
+value ``\bar c`` and solution ``\bar p`` at ``\bar x`` and a lower bound
+``L_k`` on its contribution, the optimality cut is
+
+```math
+\text{subObj}_k \;\ge\; s - \bar c\, g - \sum_{a \in A} k_a x_a
+  - \xi \sum_{a \in A_{\bar p}} (1 - x_a), \qquad
+\xi = s - \bar c\, g - L_k ,
+```
+
+where the ``\xi`` terms are added only for ``g > 0``. With `trim_coeff`, each
+``k_a`` is capped at ``\xi``; with `big_m_with_lc`, the ``\xi`` terms come from
+a BlC subroutine; with `integer_obj`, the coefficients are rounded up. If the
+follower is infeasible at ``\bar x``, a ray with ``s = 1``, ``g = 0`` gives the
+feasibility cut ``\sum_a k_a x_a \ge 1`` (coefficients above ``0.9`` set to 1).
+
+The parameter `connector` selects how the point is computed:
+
+- `:dual` (default): the connector LP with row generation;
+- `:primal`: its Dantzig-Wolfe primal with column generation;
+- `:combinatorial`: closed-form master and greedy cover, without an LP solver.
+
+See [Connector LP](connector/index.md) for the formulation and the three
+connectors.
+
 ## Master Representation Used by `GBC`
 
 The first level is passed as a JuMP model through `Master`
@@ -107,8 +135,10 @@ master = Master(master_model, A, Dict(a => x[a] for a in A), ["Customer1", "Cust
 implemented supported subsolvers are:
 
 - `SubSolverJuMP`
+- `SubSolverBlCJuMP`
 - `SubSolverMiBS`
-- `AStarSolver`
+- `SubSolverOracle` (custom subsolvers of the Interface)
+- `AStarSolver` (feasibility cuts from a bounded connector LP)
 
 ## Solver Parameters
 

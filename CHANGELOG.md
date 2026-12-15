@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.7.2
+
+### Major changes
+
+- **New connector LP solvers (GBC):** `GBC(connector = ...)` selects how the
+  connector LP of each follower is solved.
+  - `:dual` (default): the connector LP itself, with row generation.
+  - `:primal`: its Dantzig-Wolfe reformulation with column generation. The
+    cut is read from the duals; Pareto-optimal cuts come from the dualized
+    Pareto LP, feasibility cuts a variant of Farkas pricing.
+  - `:combinatorial`: no LP solver. θ and g in closed form from the pool of
+    follower solutions, k from a greedy cover (with a minimality pass for
+    Pareto cuts), priced with the subsolver's `separation!`. With
+    `combinatorial_cover = :incremental` (default), the cover is kept between
+    rounds while `s` and `g` do not change; `:rebuild` recomputes it in every
+    round.
+- **Numerical fix of the dual connector LP (GBC):** on non-zero-sum BOBILib
+  instances (e.g. `imkp/pet2.dat-0`), `g` reached the `infinity` bound, the
+  connector values reached about 1e13, and GBC returned invalid cuts.
+  - Now the connector LP has no bounds on `s` and `g`. The row of the follower
+    optimum for the current leader decision is added before the first solve
+    to make it bounded.
+  - Pareto-optimal cuts use a hierarchical objective with Gurobi.
+  - Feasibility cuts come from an unbounded ray, priced with leader weight 0.
+  - Follower and leader values of follower solutions in connector rows and
+    columns (GBC and BlC) are no longer rounded to 4 digits. With
+    `integer_objective = true`, they are rounded to the nearest integer if
+    within 1e-4 of it; otherwise they are kept and a warning is logged.
+  - The connector's Gurobi settings are set again after the connector is
+    bound to its worker environment (`set_optimizer` dropped them).
+- **Time limit (GBC):** GBC no longer skips the separation of master
+  candidates in the last second, which made the master accept them
+  unseparated. Separation may run up to 2 s past the time limit; a subproblem
+  that does not finish by then ends the run with `Timeout_Submodel`. GBC then
+  reports the best master solution whose subproblems were all separated, with
+  its true objective and the gap to the master bound, or no solution if there
+  is none (stat `UnverifiedIncumbent`).
+- **Bug fix:** `round_master_solution` rounds in place. Before, the callers of
+  GBC, BlC and BlC-Lag ignored its result, so cut caches were keyed by
+  unrounded linking values.
+
+### Smaller changes
+
+- **Subsolver API:** the pricing function is
+  `separation!(sub, sval, gvals, leader_weight, kvals, params, time_limit)`
+  with `leader_weight` 0 or 1. The form without `leader_weight` is still
+  accepted for leader weight 1. `supports_zero_leader_weight(sub)` (JuMP,
+  BlC-JuMP, MibS: `true`; A*: `false`; default `false`) decides whether
+  feasibility cuts use leader weight 0 or a bounded connector LP. In the
+  Interface, custom subsolvers receive feasibility-cut queries with
+  `leader_weight = 0`; `set_subsolver(F, f; zero_leader_weight = false)` opts
+  out (used for the HNDP A* subsolver).
+- **Pareto settings:** Pareto refinement of feasibility cuts is removed. The
+  settings are `PARETO_NONE` and `PARETO_OPTIMALITY_ONLY`; the legacy
+  `PARETO_OPTIMALITY_AND_FEASIBILITY` acts as `PARETO_OPTIMALITY_ONLY` and
+  gives a warning (GBC and BlC with automatic big-M).
+- **Documentation:** a Connector LP section with a framework page and one page
+  per connector (dual, primal, combinatorial); the GBC page states the cuts,
+  and the numerics page describes the current safeguards and the time-limit
+  handling.
+
 ## 0.7.1
 
 - **Interface:** `to_bileveljump(model)` converts a `JuBiCModel` into a

@@ -265,14 +265,15 @@ function name(ss::SubSolverJuMP)
     return ss.name
 end
 
-function separation!(sol::SubSolverJuMP, sval, gvals, kvals::Dict, params::SolverParam, time_limit)
+supports_zero_leader_weight(::SubSolverJuMP) = true
+
+function separation!(sol::SubSolverJuMP, sval, gvals, leader_weight, kvals::Dict, params::SolverParam, time_limit)
     # TODO: we use hard coded numeric tolerances here...
-    obj_tolerance = 4 # 10e-4
     var_non_zero_tolerance = 10e-4
 
     # set new objective function
-    k_term = sum([kvals[a] * sol.link_varsC[a] for a in sol.A])  # TODO: This is only correct if linking variables on sub_problem side are binary? I think, it should be correct like this, but it is at least not very intuitive. 
-    new_obj = sol.c_objterm * gvals + sol.r_objterm + k_term
+    k_term = sum([kvals[a] * sol.link_varsC[a] for a in sol.A])  # TODO: This is only correct if linking variables on sub_problem side are binary? I think, it should be correct like this, but it is at least not very intuitive.
+    new_obj = sol.c_objterm * gvals + leader_weight * sol.r_objterm + k_term
     @objective(sol.mip_model, Min, new_obj)
 
     # Solve sub_problem (and print it in debbug mode)
@@ -297,9 +298,8 @@ function separation!(sol::SubSolverJuMP, sval, gvals, kvals::Dict, params::Solve
 
     is_violate = Bool(!(sval < opt_obj + var_non_zero_tolerance))
     @debug "The violated status of sub $(sol.name) is $(is_violate) as sval=$(sval) and found obj=$(opt_obj)."
-    # TODO: this rounding can be dangerous (but without code also breaks)...
-    r = round(value(sol.r_objterm); digits=obj_tolerance)
-    c = round(value(sol.c_objterm); digits=obj_tolerance)
+    r = _round_integer_objective_if_close(value(sol.r_objterm), params, sol.name, "leader value of the pricing solution")
+    c = _round_integer_objective_if_close(value(sol.c_objterm), params, sol.name, "follower value of the pricing solution")
     as = [a for a in sol.A if value(sol.y_vars[a]) > var_non_zero_tolerance]  # TODO: Not that it should make a difference here, but why do we use y and not copies of x variables here?
     return SubSolution(is_violate, r, c, opt_obj, as)
 end
@@ -307,7 +307,6 @@ end
 
 function separation_BlC!(sub_solver::SubSolverJuMP, sval, kvals::Dict, params::SolverParam, time_limit)
     # TODO: we use hard coded numeric tolerances here...
-    obj_tolerance = 4 # 10e-4
     var_non_zero_tolerance = 10e-4  # TODO: Okay, the hard coded numerics are a thing now
 
     # set new objective function
@@ -338,9 +337,8 @@ function separation_BlC!(sub_solver::SubSolverJuMP, sval, kvals::Dict, params::S
 
     is_violate = Bool(!(sval > opt_obj - var_non_zero_tolerance))
     @debug "The violated status of sub $(sub_solver.name) is $(is_violate) as sval=$(sval) and found obj=$(opt_obj)."
-    # TODO: this rounding can be dangerous (but without code also breaks)...
-    r = round(value(sub_solver.r_objterm); digits=obj_tolerance)
-    c = round(value(sub_solver.c_objterm); digits=obj_tolerance)
+    r = _round_integer_objective_if_close(value(sub_solver.r_objterm), params, sub_solver.name, "leader value of the BlC separation solution")
+    c = _round_integer_objective_if_close(value(sub_solver.c_objterm), params, sub_solver.name, "follower value of the BlC separation solution")
     as = [a for a in sub_solver.A if value(sub_solver.link_varsC[a]) < 1 - var_non_zero_tolerance] # Note that we need the ressources that were NOT used
     #@debug "The x-solution of sub $(sub_solver.name) is $([(a, value(sub_solver.y_vars[a])) for a in sub_solver.A])." 
     return SubSolution(is_violate, r, c, opt_obj, as)

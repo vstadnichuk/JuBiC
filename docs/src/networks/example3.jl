@@ -9,7 +9,7 @@ hndp = net.instance
 # the bilevel model, with the A* search as subsolver of every follower
 model = build_hndp_model(hndp)
 for (k, user) in enumerate(hndp.users)
-    set_subsolver(Follower(model, hndp_follower_name(k)), hndp_astar_subsolver(user, hndp))
+    set_subsolver(Follower(model, hndp_follower_name(k)), hndp_astar_subsolver(user, hndp); zero_leader_weight = false)
 end
 
 optimize!(model, GBC(time_limit = 60.0))

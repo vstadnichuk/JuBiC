@@ -38,6 +38,21 @@ variable of resource ``a``. The query `q` contains the data of this problem:
 - `q.time_limit`: the time in seconds the function may use. If it is exceeded,
   throw a `JuBiC.TimeoutException("message")`.
 
+The solvers send the following queries:
+
+| purpose | ``\alpha`` | ``\beta`` | ``k`` | available |
+|---|---|---|---|---|
+| follower response to a leader decision | 1 | 0 | 0 | ``\hat x`` |
+| lower bound of the follower's leader contribution | 0 | 1 | 0 | all |
+| GBC pricing, optimality cuts | ``\ge 0`` | 1 | ``\ge 0`` | all |
+| GBC pricing, feasibility cuts | 0 | 0 | ``\ge 0`` | all |
+
+Currently, ``\beta`` is always 0 or 1. If the function cannot answer the
+feasibility-cut queries, set it with
+`set_subsolver(F, my_subsolver; zero_leader_weight = false)`. GBC then builds
+feasibility cuts without leader weight 0 (see
+[Connector LP](../core/connector/index.md)).
+
 **Return value.** The function returns an optimal solution ``y`` as a
 `FollowerResponse` with
 
@@ -98,6 +113,6 @@ may also be negative.
 `set_subsolver` and `set_bilevel_subsolver` are compiled into a
 `SubSolverOracle`, a Core `SubSolver`. You can also use it directly with the
 [expert API](../core/expert_api.md):
-`SubSolverOracle(name, resources, single_level_function, bilevel_function)`,
+`SubSolverOracle(name, resources, single_level_function, bilevel_function; zero_leader_weight = true)`,
 where either function may be `nothing`. For full control over every
 subsolver call, implement the [abstract subsolver interface](../core/subsolvers.md).

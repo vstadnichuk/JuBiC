@@ -73,6 +73,12 @@ makedocs(
                 "Benders-like Cuts (BlC)" => "core/blc.md",
                 "BlC with Lagrangian Coefficients (BlCLag)" => "core/blc_lag.md",
             ],
+            "Connector LP" => [
+                "Connector LP Framework" => "core/connector/index.md",
+                "Dual Connector" => "core/connector/dual.md",
+                "Primal Connector" => "core/connector/primal.md",
+                "Combinatorial Connector" => "core/connector/combinatorial.md",
+            ],
             "Follower Subsolvers" => [
                 "Abstract Subsolver Interface" => "core/subsolvers.md",
                 "SubSolverJuMP" => "core/subsolver_jump.md",

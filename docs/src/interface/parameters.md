@@ -24,7 +24,7 @@ input).
 |---|---|---|
 | `threads_master`, `threads_sub`, `parallel_separation`, `parallel_subsolvers` | see [Parallelization](parallelization.md) | Threads and workers |
 | `integer_objective` | `false` | The objective values are integral; JuBiC rounds numerically integral values in the cut generation |
-| `pareto` | `PARETO_OPTIMALITY_ONLY` | Pareto-optimal cuts: `PARETO_NONE`, `PARETO_OPTIMALITY_ONLY`, or `PARETO_OPTIMALITY_AND_FEASIBILITY` (GBC, and BlC with automatic big-M) |
+| `pareto` | `PARETO_OPTIMALITY_ONLY` | Pareto-optimal optimality cuts: `PARETO_NONE` or `PARETO_OPTIMALITY_ONLY` (GBC, and BlC with automatic big-M). The legacy setting `PARETO_OPTIMALITY_AND_FEASIBILITY` acts as `PARETO_OPTIMALITY_ONLY` and gives a warning |
 | `warmstart` | `true` | Keep the cut-generating LPs between iterations (GBC, and BlC with automatic big-M) |
 
 **GBC only**
@@ -46,8 +46,10 @@ input).
 
 | Parameter | Default | Solver | Description |
 |---|---|---|---|
-| `infinity` | `1e9` | GBC, BlC | Value treated as infinity in the cut-generating LPs |
-| `connector_s_bound` | `nothing` | GBC | Explicit bound on the constant of the cut-generating LP (`nothing`: `infinity`) |
+| `connector` | `:dual` | GBC | How the cut-generating connector LP is solved: `:dual` (row generation), `:primal` (column generation, cuts from the duals), or `:combinatorial` (closed form and greedy cover, no LP solver); see [Connector LP](../core/connector/index.md) |
+| `combinatorial_cover` | `:incremental` | GBC | With `connector = :combinatorial`: `:incremental` keeps the cover between rounds while `s` and `g` are unchanged, `:rebuild` recomputes the greedy cover in every round; see [Combinatorial connector](../core/connector/combinatorial.md) |
+| `infinity` | `1e9` | GBC, BlC | Value treated as infinity in the cut-generating LPs; GBC uses it only for feasibility cuts of followers whose subsolver cannot price with leader weight 0 |
+| `connector_s_bound` | `nothing` | GBC | Explicit bound on the constant `s` of the dual cut-generating LP (`nothing`: no bound) |
 | `g_round_digit` | `0` | GBC | Rounding of the cut-generating LP |
 | `pareto_band_tolerance` | `1e-4` | GBC | Tolerance of the Pareto-optimal cuts |
 | `blc_pareto_band_tolerance` | `1e-4` | GBC, BlC | Tolerance of the Pareto-optimal Benders-like coefficients |
