@@ -14,7 +14,7 @@ following table summarizes them.
 | [`BlC` (automatic big-M)](#BlC-with-automatic-big-M) | Core | a bilevel subsolver per follower | [Branch](https://github.com/vstadnichuk/JuBiC/tree/automated-benders-like-cut-generation-and-its-application-to-the-bilevel-network-design-problem), [Core](../core/blc_lag.md) |
 | [`MibS`](#MibS) | AddOn | a working MibS binary | [MibS (COIN-OR)](https://github.com/coin-or/MibS), [AddOn](../addon/mibs.md) |
 | [`StrongDuality`](#StrongDuality) | AddOn | followers with integral LP relaxations | [Survey](https://doi.org/10.1016/j.ejco.2021.100007) |
-| [`BVH`](#BVH) | Core | LP followers | [Paper](https://arxiv.org/abs/1902.04375), [Core](../core/bvh.md) |
+| [`BVH`](#BVH) | AddOn | LP followers | [Paper](https://arxiv.org/abs/1902.04375), [AddOn](../addon/bvh.md) |
 
 Some solvers require additional user input, given in the *Requirements*
 column. When you call `optimize!`, JuBiC first checks these requirements. If
@@ -347,32 +347,19 @@ optimize!(model, StrongDuality(product = :big_m))
 
 ## BVH
 
-BVH is the Benders subproblem decomposition of Byeon and Van Hentenryck,
+BVH implements the Benders subproblem decomposition of Byeon and Van Hentenryck,
 [*Benders Subproblem Decomposition for Bilevel Problems with Convex Follower*](https://arxiv.org/abs/1902.04375)
-(INFORMS Journal on Computing, 2022), for followers that are linear programs.
-For every leader decision, it solves the follower LPs and a response problem
-whose duals give a cut on the followers' contribution. The algorithm is
-described on the [Core page](../core/bvh.md).
-
-The form of the cuts is chosen per follower:
-
-- **With big-M values** ([`set_big_m`](@ref)): the classical form. The values
-  bound the duals of the follower's linking constraints, and the master
-  contains the follower's LP dual. This needs linking constraints of the form
-  ``y \le x``.
-- **Otherwise:** the no-good form, with an upper bound ``M_k`` on the follower
-  objective. Set it with `set_follower_bound`; otherwise BVH computes it from
-  the follower LP.
-
-Followers that share [coupling constraints](coupling.md) are separated together
-as one follower.
+(INFORMS Journal on Computing, 2022), only in the variant for followers that
+are linear programs. Formulation details are given on the
+[AddOn page](../addon/bvh.md).
 
 **Requirements**
-- Every follower is an LP: all follower variables are continuous. A linking constraint ``y_a \le x_a`` may have a continuous ``y_a``.
-- All leader variables in linking constraints are binary. General linking constraints are used as written.
-- To use custom subsolvers, give the linking constraints in the form ``y \le x``. The subsolver only computes ``O_k``, with the query weights ``\alpha = 1``, ``\beta = 0``, ``k = 0``.
+- Every follower is an LP: all follower variables are continuous.
+- All leader variables in linking constraints are binary. [General linking constraints](linking.md#General-linking-constraints) are supported.
+- To use custom subsolvers, give the linking constraints in the form ``y \le x``. The subsolver is only called with ``\alpha = 1``, ``\beta = 0`` and ``k = 0`` (see [GBC](#GBC)).
 
 **Parameters** (besides the common ones)
+- Big-M values ([`set_big_m`](@ref)): bounds on the duals of a follower's linking constraints, which must be given in the interdiction form ``y \le x``. If no big-M values are given, BVH falls back to the no-good cuts suggested in the paper, with an upper bound on the follower objective set by `set_follower_bound` or computed from the follower LP.
 - `partial_decomposition = true`: copy the follower constraints into the master.
 - `pareto = :none`: Pareto selection of the cuts, `:core_point` (largest cut value at a core point) or `:coefficients` (small cut coefficients).
 

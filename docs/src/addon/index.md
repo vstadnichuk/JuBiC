@@ -8,6 +8,8 @@ against JuBiC's solvers in benchmarks:
   [MibS](https://github.com/coin-or/MibS), used either for the whole bilevel
   problem or as a [bilevel follower subsolver](subsolver_mibs.md) inside BlC
   with automatic big-M.
+- [BVH](bvh.md): the decomposition approach of
+  [Byeon and Van Hentenryck](https://arxiv.org/abs/1902.04375).
 - [Compact MIP wrapper](mip.md): solves single-level reformulations (for
   example strong-duality or path-based models) with JuBiC's statistics and
   logs.

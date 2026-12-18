@@ -13,7 +13,7 @@
 # results per group and per file.
 #
 # Some tests need an optional resource (see REQUIREMENTS). If it is missing,
-# the test file is skipped and reported as broken.
+# the test file is not run; a warning names it before the tests start.
 
 include("testutils.jl")
 include(joinpath("fixtures", "simple_bilevel.jl"))
@@ -25,9 +25,11 @@ const TESTS = [
     (group="core", key="blclag", title="BlC with automatic big-M", requires=nothing),
     (group="core", key="numerics", title="Numerical safeguards", requires=nothing),
     (group="core", key="bvh", title="BVH cuts", requires=nothing),
+    (group="core", key="gbc_timeout", title="GBC time limit", requires=nothing),
     (group="parallel", key="gbc", title="GBC with parallel separation", requires=:threads),
     (group="addon", key="mibs", title="MibS", requires=:mibs),
     (group="addon", key="strong_duality", title="StrongDuality", requires=nothing),
+    (group="addon", key="bvh_timeout", title="BVH time limit", requires=nothing),
     (group="interface", key="modeling", title="Modeling", requires=nothing),
     (group="interface", key="compatibility", title="Compatibility", requires=nothing),
     (group="interface", key="coupling", title="Coupling constraints", requires=nothing),
@@ -67,7 +69,16 @@ function _selected_tests()
     return selected
 end
 
-const SELECTED_TESTS = _selected_tests()
+const SELECTED_TESTS = let selected = _selected_tests()
+    # tests whose requirement is missing are not run (and not counted)
+    skipped = filter(t -> !isnothing(t.requires) && !REQUIREMENTS[t.requires][2](), selected)
+    for t in skipped
+        reason = t.requires == :mibs && get(ENV, "JUBIC_TEST_MIBS", "auto") == "0" ?
+            "disabled with JUBIC_TEST_MIBS=0" : "needs $(REQUIREMENTS[t.requires][1])"
+        @warn "Not running $(_test_id(t)): $(reason)."
+    end
+    setdiff(selected, skipped)
+end
 @info "Running JuBiC tests: $(join(_test_id.(SELECTED_TESTS), ", "))"
 
 logger, io = JuBiC.new_file_logger(logging_folder * "/debuglog.txt", true)
@@ -79,14 +90,7 @@ try
                 @testset "$(group)" verbose = verbose begin
                     for t in filter(t -> t.group == group, SELECTED_TESTS)
                         @testset "$(t.title)" begin
-                            if !isnothing(t.requires) && !REQUIREMENTS[t.requires][2]()
-                                with_logger(ConsoleLogger()) do
-                                    @warn "Skipping $(_test_id(t)): needs $(REQUIREMENTS[t.requires][1])."
-                                end
-                                @test_skip "needs $(REQUIREMENTS[t.requires][1])"
-                            else
-                                include(joinpath(TEST_ROOT, _test_file(t)))
-                            end
+                            include(joinpath(TEST_ROOT, _test_file(t)))
                         end
                     end
                 end

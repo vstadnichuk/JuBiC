@@ -63,48 +63,6 @@ function _run_arc_all_solvers_test()
     @test all(df.instance_formulation .== df.model)
 end
 
-"""
-GBC and BVH with a short time limit on an instance with 40 decision arcs and 100 users, which
-they do not solve in 20 seconds. The run ends with TIME_LIMIT. A reported solution has its
-true objective: the same model with the leader decision fixed to it has this optimum.
-"""
-function _run_arc_time_limit_test()
-    spec = Dict{String,Any}("topology" => "sioux_falls", "decision_arcs" => 40, "nusers" => 100, "seed" => 0,
-                            "construction_cost_max" => 10)
-    hndp = generate_network_instance(spec).instance
-    # BVH needs LP followers: without weight bounds, the shortest-path LPs are integral
-    function build(lp::Bool)
-        model = build_hndp_model(hndp)
-        lp || return model
-        for k in eachindex(hndp.users), y in Follower(model, hndp_follower_name(k))[:y]
-            unset_binary(y)
-            set_lower_bound(y, 0.0)
-            set_upper_bound(y, 1.0)
-        end
-        return model
-    end
-    for (solver, lp) in ((GBC(time_limit = 20.0), false), (BVH(time_limit = 20.0), true))
-        label = string(typeof(solver))
-        model = build(lp)
-        result = optimize!(model, solver)
-        result.status == MOI.TIME_LIMIT || @error "$(label) with a time limit" result.status result.error
-        @test result.status == MOI.TIME_LIMIT
-        isnothing(result.objective_value) && continue
-        # the true objective of the reported leader decision
-        x = Upper(model)[:x]
-        fixed = build(lp)
-        xf = Upper(fixed)[:x]
-        for a in hndp.edgeA
-            @constraint(Upper(fixed), xf[a] == round(value(model, x[a])))
-        end
-        optimize!(fixed, lp ? BVH(time_limit = HNDP_TEST_TIME_LIMIT) : GBC(time_limit = HNDP_TEST_TIME_LIMIT))
-        ok = termination_status(fixed) == MOI.OPTIMAL &&
-             isapprox(objective_value(fixed), result.objective_value; atol = 1e-6)
-        ok || @error "$(label) with a time limit reports a wrong objective" result.objective_value objective_value(fixed)
-        @test ok
-    end
-end
-
 @testset "Toy instances" begin
     _run_arc_toy_instance_test(build_toy_hndp_two_users(), TOY_TWO_USER_OPT)
     _run_arc_toy_instance_test(build_toy_hndp_two_users_all_decision_arcs(), TOY_ALL_DECISION_OPT)
@@ -112,4 +70,3 @@ end
 end
 @testset "All solvers" begin _run_arc_all_solvers_test() end
 @testset "A* subsolver" begin _run_hndp_astar_negative_master_cost_guard_test() end
-@testset "Time limit" begin _run_arc_time_limit_test() end

@@ -72,7 +72,6 @@ makedocs(
                 "Generalized Benders Cuts (GBC)" => "core/gbc.md",
                 "Benders-like Cuts (BlC)" => "core/blc.md",
                 "BlC with Lagrangian Coefficients (BlCLag)" => "core/blc_lag.md",
-                "Benders Subproblem Decomposition (BVH)" => "core/bvh.md",
             ],
             "Connector LP" => [
                 "Connector LP Framework" => "core/connector/index.md",
@@ -95,6 +94,7 @@ makedocs(
             "Introduction" => "addon/index.md",
             "MibS Wrapper" => "addon/mibs.md",
             "SubSolverMiBS" => "addon/subsolver_mibs.md",
+            "Benders Subproblem Decomposition (BVH)" => "addon/bvh.md",
             "Compact MIP Wrapper" => "addon/mip.md",
             "Reading MibS Input Files" => "addon/mps_aux_input.md",
         ],

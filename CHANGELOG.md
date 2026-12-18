@@ -21,9 +21,9 @@
   - Settings: `partial_decomposition` (follower constraints in the initial
     master), `parallel_separation`, `parallel_subsolvers`, and
     `pareto = :none | :core_point | :coefficients` (Pareto cuts in the form of
-    Papadakos, 2008). `set_follower_bound` gives a lower bound on a
-    follower's contribution.
-  - New Core page and Interface section in the documentation.
+    Papadakos, 2008). `set_follower_bound` gives the upper bound `M_k`
+    on a follower's objective for the no-good form.
+  - New AddOn page and Interface section in the documentation.
 - **Pareto-optimal cuts of the LP connectors (GBC):** the dual and primal
   connectors use one Magnanti–Wong step: among the optimal connector points
   (within `pareto_band_tolerance`), maximize the value of the optimality cut

@@ -67,7 +67,7 @@ input).
 |---|---|---|
 | `threads_master`, `threads_sub`, `parallel_separation`, `parallel_subsolvers` | see [Parallelization](parallelization.md) | Threads and workers |
 | `partial_decomposition` | `true` | Add the follower constraints to the master problem |
-| `pareto` | `:none` | [Pareto selection](../core/bvh.md#Pareto-Cuts) of the cuts: `:none`, `:core_point` or `:coefficients` |
+| `pareto` | `:none` | [Pareto selection](../addon/bvh.md#Pareto-Cuts) of the cuts: `:none`, `:core_point` or `:coefficients` |
 
 The form of the cuts follows from the model: followers with [big-M values](big_m.md) use the classical form, the others the no-good form.
 

@@ -19,6 +19,47 @@ const TOY_WEIGHTED_OPT = -4.0
 _hndp_test_tempdir() = JuBiC.repo_local_tempdir("tests", "networks"; prefix="hndp_test")
 
 """
+    hndp_time_limit_test(solver_type)
+
+`GBC` or `BVH` with a time limit of 20 s on an instance with 40 decision arcs and 100 users,
+which it does not solve in this time. The run ends with TIME_LIMIT. A reported solution has its
+true objective: the same model with the leader decision fixed to it has this optimum. BVH gets the
+LP relaxation of the followers, which is integral without weight bounds.
+"""
+function hndp_time_limit_test(solver_type)
+    spec = Dict{String,Any}("topology" => "sioux_falls", "decision_arcs" => 40, "nusers" => 100, "seed" => 0,
+                            "construction_cost_max" => 10)
+    hndp = generate_network_instance(spec).instance
+    lp = solver_type === BVH
+    function build()
+        m = build_hndp_model(hndp)
+        lp || return m
+        for k in eachindex(hndp.users), y in Follower(m, hndp_follower_name(k))[:y]
+            unset_binary(y)
+            set_lower_bound(y, 0.0)
+            set_upper_bound(y, 1.0)
+        end
+        return m
+    end
+    model = build()
+    result = optimize!(model, solver_type(time_limit = 20.0))
+    result.status == MOI.TIME_LIMIT || @error "$(solver_type) with a time limit" result.status result.error
+    @test result.status == MOI.TIME_LIMIT
+    isnothing(result.objective_value) && return
+    # the true objective of the reported leader decision
+    x = Upper(model)[:x]
+    fixed = build()
+    xf = Upper(fixed)[:x]
+    for a in hndp.edgeA
+        @constraint(Upper(fixed), xf[a] == round(value(model, x[a])))
+    end
+    check = optimize!(fixed, solver_type(time_limit = HNDP_TEST_TIME_LIMIT))
+    ok = check.status == MOI.OPTIMAL && isapprox(check.objective_value, result.objective_value; atol = 1e-6)
+    ok || @error "$(solver_type) with a time limit: the fixed leader decision does not confirm the objective" result.objective_value check.status check.objective_value check.error
+    @test ok
+end
+
+"""
     build_toy_hndp_two_users()
 
 Build a small deterministic HNDP instance with two independent user OD-pairs.
