@@ -108,7 +108,7 @@ function _read_leader_values(compiled::CompiledModel)
     model = _master_model(compiled.instance)
     (isnothing(model) || isempty(compiled.leader_map)) && return values
     master = compiled.instance.master
-    if master isa Master && !isnothing(master.incumbent_override[])
+    if master isa Union{Master,BVHMaster} && !isnothing(master.incumbent_override[])
         override = master.incumbent_override[]
         isempty(override) && return values
         for (user_var, compiled_var) in compiled.leader_map

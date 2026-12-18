@@ -57,5 +57,62 @@ function test_errors_propagate()
     end
 end
 
+"""
+Custom subsolver of a customer of the facility example with follower costs `c`: the open facility
+with the smallest weighted cost. After `timeout_after` queries it throws a `TimeoutException`, as a
+subsolver that exceeds its time limit.
+"""
+function _facility_subsolver(c; timeout_after=typemax(Int))
+    r = [5, 1, 4]
+    calls = Ref(0)
+    return function (q::FollowerQuery)
+        (calls[] += 1) > timeout_after && throw(JuBiC.TimeoutException("subsolver time limit"))
+        open = [a for a in 1:3 if q.available[a]]
+        isempty(open) && return infeasible_response()
+        score(a) = q.follower_weight * c[a] + q.leader_weight * r[a] + q.resource_costs[a]
+        a = open[argmin(score.(open))]
+        return FollowerResponse(used=Dict(b => b == a ? 1.0 : 0.0 for b in 1:3), follower_objective=c[a], leader_objective=r[a])
+    end
+end
+
+"""True objective of the facility example for the leader decision `x`."""
+function _facility_true_value(x)
+    r, c1, c2 = [5, 1, 4], [1, 2, 3], [3, 2, 1]
+    open = [a for a in 1:3 if x[a] > 0.5]
+    return length(open) + r[open[argmin(c1[open])]] + r[open[argmin(c2[open])]]
+end
+
+"""
+A subsolver that times out during the separation of a master candidate (GBC and BVH): the
+solver adds no cut for it, stops with TIME_LIMIT and reports a solution only with its true
+objective (a candidate whose subproblems were all separated), or none.
+"""
+function test_subsolver_timeout()
+    checks = Pair{String,Bool}[]
+    # GBC needs binary followers for custom subsolvers, BVH LP followers
+    for (label, solver, build) in (("GBC", _gbc(), build_interface_facility_example),
+                                   ("BVH", BVH(time_limit=60.0, threads_master=1, threads_sub=1), build_interface_lp_facility_example))
+        timeouts = 0
+        for n in 1:8
+            model, x, _, _, F1, F2 = build()
+            set_subsolver(F1, _facility_subsolver([1, 2, 3]))
+            set_subsolver(F2, _facility_subsolver([3, 2, 1]; timeout_after=n))
+            result = optimize!(model, solver)
+            if result.status == MOI.TIME_LIMIT
+                timeouts += 1
+                ok = isnothing(result.objective_value) ||
+                     isapprox(result.objective_value, _facility_true_value(round.(value(model, x).data)); atol=1e-6)
+            else
+                ok = result.status == MOI.OPTIMAL && isapprox(result.objective_value, 7.0; atol=1e-6)
+            end
+            ok || @error "Subsolver timeout" label n result.status result.objective_value result.error
+            push!(checks, "$(label), timeout after $(n) queries" => ok)
+        end
+        push!(checks, "$(label): some runs time out" => timeouts > 0)
+    end
+    @test failed_checks(checks...) == String[]
+end
+
 @testset "Solving with custom subsolvers" begin test_custom_subsolvers_solve() end
 @testset "Errors of custom subsolvers propagate" begin test_errors_propagate() end
+@testset "Subsolver timeout" begin test_subsolver_timeout() end

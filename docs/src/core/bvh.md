@@ -35,7 +35,10 @@ with the coupling constraints of the followers. ``D(\hat x)`` is the
 contribution of the followers at ``\hat x``. The duals ``(\pi, w)`` give a cut on
 ``t``; any dual-feasible solution gives a valid cut, an optimal one makes it
 exact at ``\hat x``. BVH adds the cuts in a lazy constraint callback, and a
-feasibility cut if some follower has no solution at ``\hat x``.
+feasibility cut if some follower has no solution at ``\hat x``. If the
+separation of a candidate does not finish within the time limit, BVH stops as
+GBC does (see [Numerics and Status](numerics_and_status.md)): it reports the best
+master solution whose subproblems were all separated.
 
 **No-good form.** The value rows depend on ``x`` through ``O_k(x)``, which is
 not known in closed form. With an upper bound ``M_k \ge O_k(x)``, the cut
@@ -122,3 +125,4 @@ thread limits `threads_master` and `threads_sub_con`, `parallel_separation`,
 | `BVHFollowers` | the BVH subsolvers (merged followers joined by `+`) |
 | `BVHDualBoundFollowers` | the followers that use the classical form |
 | `BVHPareto`, `BVHParetoCuts`, `BVHParetoFailures`, `BVHParetoTime` | Pareto setting, cuts with and without a successful Pareto LP, and its time |
+| `BVHStatus`, `UnverifiedIncumbent` | `Timeout_Submodel` or `Terminate` if the run was interrupted; 1 if the master's incumbent was replaced by a separated solution |

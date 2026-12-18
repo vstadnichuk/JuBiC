@@ -169,7 +169,7 @@ function test_gbc_time_limit_incumbent()
     stored = Dict{VariableRef,Float64}(x[1] => 1.0, x[2] => 0.0, subObj["S"] => 4.0)
     verified = Dict{Symbol,Any}(:value => 6.0, :values => stored)
 
-    @test JuBiC._report_gbc_incumbent!(master, subObj, ["S"], Dict(), verified, _gbc_param(_gbc_test_tempdir())) == 6.0
+    @test JuBiC._report_incumbent!(master, subObj, ["S"], Dict(), verified, _gbc_param(_gbc_test_tempdir())) == 6.0
     @test JuBiC._gbc_xsol(master) == Dict(1 => 1.0, 2 => 0.0)
 end
 

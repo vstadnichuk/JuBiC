@@ -38,6 +38,13 @@
 
 ### Smaller changes
 
+- **Separation timeout (GBC, BVH):** both solvers handle a candidate whose
+  separation does not finish in time in the same way: they add no cut for it,
+  stop the master and report the best master solution whose subproblems were
+  all separated (shared code in `verified_incumbent.jl`). After such a
+  timeout, an optimal master is no longer reported as optimal. GBC with
+  `PARETO_CORE_POINT` moves the core point only if neither an optimality nor a
+  BlC cut was added.
 - **Statistics:** the Pareto time is reported per connector:
   `ConnectorLPTimeParetoDual`, `ConnectorLPTimeParetoPrimal` and
   `ConnectorLPTimeParetoBlC` (replacing `ConnectorLPTimePareto`). The new stat

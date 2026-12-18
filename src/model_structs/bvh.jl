@@ -167,7 +167,13 @@ struct BVHMaster
     t::Dict{String,VariableRef}
     leader_vars::Vector{VariableRef}
     sub_names::Vector{String}
+
+    # Set when the master's incumbent was not separated (time limit), as in `Master`.
+    incumbent_override::Base.RefValue{Union{Nothing,Dict{VariableRef,Float64}}}
 end
+
+BVHMaster(model, t, leader_vars, sub_names) =
+    BVHMaster(model, t, leader_vars, sub_names, Ref{Union{Nothing,Dict{VariableRef,Float64}}}(nothing))
 
 function check(master::BVHMaster, params::SolverParam)
     objective_sense(master.model) == MOI.MIN_SENSE || error("The BVH master must be a minimization problem.")

@@ -180,7 +180,7 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
     # per master solution and subproblem: the subproblem's value, or `nothing` if it is infeasible
     msol_subvalue_mapping = Dict()
     # best master solution whose subproblems were all separated: its true objective and all master values
-    verified = Dict{Symbol,Any}(:value => Inf, :values => nothing, :objective => objective_function(master.model))
+    verified = _new_verified_record(master.model)
     master.incumbent_override[] = nothing
     callback_lock = ReentrantLock()
     worker_locks = [ReentrantLock() for _ in 1:parallel_workers]
@@ -242,7 +242,7 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
         # collect whatever information is still available from the master after the interrupted solve
         reported_opt = nothing
         try
-            reported_opt = _report_gbc_incumbent!(master, subObj, names, msol_subvalue_mapping, verified, param)
+            reported_opt = _report_incumbent!(master, subObj, names, msol_subvalue_mapping, verified, param)
             if !isnothing(reported_opt)
                 print_solution_to_file(reported_opt, _gbc_xsol(master), param)
                 new_stat!(param.stats, "Opt", reported_opt)
@@ -275,13 +275,13 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
         print_collected_cuts(param, msol_cuts_mapping)
         print_collected_cuts(param, msol_cuts_mapping_blc; filename="mastercuts_blc.txt")
         reported_opt = nothing
-        optimal = termination_status(master.model) in (MOI.OPTIMAL, MOI.LOCALLY_SOLVED)
+        optimal = _proven_optimal(master.model, param.stats)
         if termination_status(master.model) == MOI.OPTIMAL || termination_status(master.model) == MOI.LOCALLY_SOLVED || termination_status(master.model) == MOI.TIME_LIMIT || termination_status(master.model) == MOI.INTERRUPTED
             if primal_status(master.model) == MOI.FEASIBLE_POINT
                 try
                     # without proven optimality, the incumbent may not have been separated
                     mobj = optimal ? objective_value(master.model) :
-                           _report_gbc_incumbent!(master, subObj, names, msol_subvalue_mapping, verified, param)
+                           _report_incumbent!(master, subObj, names, msol_subvalue_mapping, verified, param)
                     if !isnothing(mobj)
                         reported_opt = mobj
                         xsol = _gbc_xsol(master)
@@ -620,108 +620,9 @@ function _has_cached_subobj_value(mapping::Dict, msolkey, subname, value)
     return _normalize_subobj_cache_value(value) in per_sub[subname]
 end
 
-"""
-    _final_gbc_incumbent(master, subObj, sub_names, msol_subvalue_mapping, verified)
+_gbc_xsol(master::Master) = Dict(a => _reported_value(master, master.link_vars[a]) for a in master.A)
 
-The solution GBC reports when the master stopped without proving optimality. A master incumbent
-is reported as is if all its subproblems were separated and their values equal `subObj`.
-Otherwise GBC reports the better one of the incumbent with its true value (if all its
-subproblems were separated) and the best separated solution of the callback. Returns
-`(:master, value)`, `(:verified, value)` or `(:none, nothing)`.
-"""
-function _final_gbc_incumbent(master::Master, subObj, sub_names, msol_subvalue_mapping, verified)
-    master_true = nothing
-    if primal_status(master.model) == MOI.FEASIBLE_POINT
-        mobj = objective_value(master.model)
-        x_vals = Dict(a => value(master.link_vars[a]) for a in master.A)
-        round_master_solution(x_vals)
-        msolkey = key_master_sol(x_vals, master.A)
-        subobj_values = Dict(n => value(subObj[n]) for n in sub_names)
-        master_true = _true_master_value(get(msol_subvalue_mapping, msolkey, nothing), sub_names, mobj, subobj_values)
-        if !isnothing(master_true) && abs(master_true - mobj) <= 1e-6 * max(1.0, abs(mobj))
-            return (:master, mobj)
-        end
-        per_sub = get(msol_subvalue_mapping, msolkey, nothing)
-        missing_subs = isnothing(per_sub) ? length(sub_names) : count(n -> !haskey(per_sub, n), sub_names)
-        @debug "The final master incumbent has objective $(mobj) and true value $(something(master_true, "unknown")); $(missing_subs) of $(length(sub_names)) subproblems were not separated for it."
-    end
-    if !isnothing(master_true) && master_true <= verified[:value]
-        return (:master, master_true)
-    elseif isfinite(verified[:value])
-        return (:verified, verified[:value])
-    end
-    return (:none, nothing)
-end
-
-"""
-Set `Opt`, the gap and the master's incumbent override from the solution chosen by
-`_final_gbc_incumbent`. Returns the reported objective, or `nothing` without a solution.
-"""
-function _report_gbc_incumbent!(master::Master, subObj, sub_names, msol_subvalue_mapping, verified, param)
-    kind, val = _final_gbc_incumbent(master, subObj, sub_names, msol_subvalue_mapping, verified)
-    reported = primal_status(master.model) == MOI.FEASIBLE_POINT ? objective_value(master.model) : nothing
-    if kind == :master && val == reported
-        return val
-    end
-    param.stats.data["UnverifiedIncumbent"] = 1
-    if kind == :none
-        @info "GBC stopped with a master incumbent whose subproblems were not separated and has no separated solution to report."
-        master.incumbent_override[] = Dict{VariableRef,Float64}()
-        return nothing
-    end
-    @info "GBC stopped with a master incumbent whose subproblems were not separated; it reports $(kind == :master ? "the incumbent" : "the best separated solution") with objective $(val) instead of $(reported)."
-    if kind == :verified
-        master.incumbent_override[] = verified[:values]
-    end
-    return val
-end
-
-_gbc_xsol(master::Master) = isnothing(master.incumbent_override[]) ?
-    Dict(a => value(master.link_vars[a]) for a in master.A) :
-    Dict(a => master.incumbent_override[][master.link_vars[a]] for a in master.A)
-
-function _gbc_relative_gap(master::Master, opt)
-    bound = objective_bound(master.model)
-    iszero(opt) && return iszero(bound) ? 0.0 : Inf
-    return abs(opt - bound) / abs(opt)
-end
-
-function _record_subvalue!(mapping::Dict, msolkey, subname, value)
-    per_sub = get!(mapping, msolkey) do
-        Dict{String,Union{Nothing,Float64}}()
-    end
-    per_sub[subname] = value
-    return nothing
-end
-
-"""
-    _true_master_value(per_sub, sub_names, master_value, subobj_values)
-
-Objective of a master solution with each `subObj` replaced by its subproblem's value; `nothing`
-if a subproblem was not separated for this solution or is infeasible.
-"""
-function _true_master_value(per_sub, sub_names, master_value, subobj_values)
-    isnothing(per_sub) && return nothing
-    total = Float64(master_value)
-    for n in sub_names
-        v = get(per_sub, n, nothing)
-        isnothing(v) && return nothing
-        total += v - Float64(subobj_values[n])
-    end
-    return total
-end
-
-# Keep the best master solution whose subproblems were all separated: GBC reports it if the
-# run ends with an incumbent that was not separated.
-function _track_verified_solution!(cb_data, master::Master, sub_names, subObj_val, msol_subvalue_mapping, msolkey, verified)
-    isnothing(verified) && return nothing
-    master_value = JuMP.value(v -> callback_value(cb_data, v), verified[:objective])
-    true_value = _true_master_value(get(msol_subvalue_mapping, msolkey, nothing), sub_names, master_value, subObj_val)
-    (isnothing(true_value) || true_value >= verified[:value]) && return nothing
-    verified[:value] = true_value
-    verified[:values] = Dict{VariableRef,Float64}(v => callback_value(cb_data, v) for v in all_variables(master.model))
-    return nothing
-end
+_gbc_relative_gap(master::Master, opt) = _reported_relative_gap(master.model, opt)
 
 function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj, msol_cuts_mapping::Dict, msol_cuts_mapping_blc::Dict, msol_subobj_mapping::Dict, parameter::GBCparam, deadline::Real, worker_locks;
                                msol_subvalue_mapping::Dict=Dict(), verified=nothing)
@@ -732,7 +633,7 @@ function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj,
     # is separated, even shortly before the deadline: separation may run up to
     # GBC_SEPARATION_GRACE seconds past it. If a subproblem does not finish by then, GBC stops
     # with status Timeout_Submodel and reports the best separated solution (see
-    # `_final_gbc_incumbent`).
+    # `_final_incumbent`).
     separation_deadline = deadline + GBC_SEPARATION_GRACE
 
     status = callback_node_status(cb_data, master.model)
@@ -1026,7 +927,7 @@ function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj,
             _track_verified_solution!(cb_data, master, sub_names, subObj_val, msol_subvalue_mapping, msolkey, verified)
 
             # Gurobi accepts a candidate without violated cuts as its new incumbent: move the core points toward it
-            if parameter.pareto == PARETO_CORE_POINT && isempty(lazy) && !deadline_hit
+            if parameter.pareto == PARETO_CORE_POINT && isempty(lazy) && isempty(lazy_blc) && !deadline_hit
                 foreach(con -> _update_core_point!(con, x_vals), clps)
             end
 

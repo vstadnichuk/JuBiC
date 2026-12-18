@@ -183,7 +183,10 @@ separated, so GBC reports the best master solution whose subproblems were all
 separated, with its true objective (the master objective with each `subObj`
 replaced by the subproblem value) and the gap to the master bound. If no such
 solution exists, no solution is reported. The statistic `UnverifiedIncumbent`
-is 1 when the master's own incumbent was replaced.
+is 1 when the master's own incumbent was replaced. After such a timeout, an
+optimal master is not reported as optimal, because it may have accepted the
+candidate without its cuts. BVH handles a separation timeout in the same way
+(`BVH_SEPARATION_GRACE`, status `BVHStatus`).
 
 ### Termination status
 

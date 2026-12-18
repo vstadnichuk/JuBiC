@@ -131,7 +131,8 @@ end
 """Optimal value of follower `member` for x̂, or a feasibility cut if it is infeasible."""
 function _bvh_follower_value(sub::SubSolverBVH, member::BVHMember, xhat, time_left)
     if !isnothing(member.oracle)
-        T = isempty(member.resources) ? Any : typeof(first(keys(member.resources)))
+        # the key type of the resources, as in the query of GBC (mixed keys give a common supertype)
+        T = eltype(_narrow(collect(keys(member.resources))))
         query = FollowerQuery{T}(1.0, 0.0,
             Dict{T,Float64}(a => 0.0 for a in keys(member.resources)),
             Dict{T,Bool}(a => xhat[x] > 0.5 for (a, x) in member.resources), time_left)
@@ -568,11 +569,23 @@ function _bvh_request_termination!(cb_data, model)
     return nothing
 end
 
-function _bvh_callback(cb_data, inst::Instance, cache::Dict, params::BVHparam, start, pareto=nothing)
+_bvh_is_timeout(err) = err isa TimeoutException ||
+    (err isa CompositeException && all(e -> e isa TaskFailedException && e.task.result isa TimeoutException, err.exceptions))
+
+"""
+Value of subsolver `sub` at x̂ from its cuts: `nothing` if a follower or the response problem is
+infeasible, else the value of the optimality cut at x̂ (the response value ``D(\\hat x)``).
+"""
+_bvh_subvalue(subcuts::Vector{BVHCut}) =
+    any(c -> c.feasibility, subcuts) ? nothing : first(subcuts).value_at_xhat
+
+function _bvh_callback(cb_data, inst::Instance, cache::Dict, params::BVHparam, start, pareto=nothing;
+                       subvalues::Dict=Dict(), verified=nothing)
     master::BVHMaster = inst.master
     callback_node_status(cb_data, master.model) == MOI.CALLBACK_NODE_STATUS_INTEGER || return
     sepatime = @elapsed begin
         xhat = _bvh_xhat(cb_data, master)
+        msolkey = _solution_key(master, x -> xhat[x])
         subs = inst.subproblems
         cuts = Vector{Vector{BVHCut}}(undef, length(subs))
         todo = Int[]
@@ -582,50 +595,55 @@ function _bvh_callback(cb_data, inst::Instance, cache::Dict, params::BVHparam, s
         end
         time_limit = params.runtime + BVH_SEPARATION_GRACE - (time() - start)
         separate(idx) = (cuts[idx] = bvh_separate(subs[idx], xhat, time_limit; pareto=pareto))
+        # As in GBC, Gurobi accepts a candidate for which the callback adds no violated cut. If a
+        # subsolver does not finish by the separation deadline, BVH adds the cuts of the others,
+        # stops the master with status Timeout_Submodel and reports the best separated solution
+        # (`_report_incumbent!`).
+        timeout = false
         try
-        if params.parallel_separation && length(todo) > 1
-            # subsolver idx uses the solver environment of worker mod1(idx, n)
-            # (`_assign_gurobi_bvh_worker_models!`), which must not be used by two tasks at once
-            n = max(1, get(params.stats.data, "parallel_subsolver_workers_used", 1))
-            worker_locks = [ReentrantLock() for _ in 1:n]
-            @sync for idx in todo
-                Threads.@spawn lock(() -> separate(idx), worker_locks[mod1(idx, n)])
+            if params.parallel_separation && length(todo) > 1
+                # subsolver idx uses the solver environment of worker mod1(idx, n)
+                # (`_assign_gurobi_bvh_worker_models!`), which must not be used by two tasks at once
+                n = max(1, get(params.stats.data, "parallel_subsolver_workers_used", 1))
+                worker_locks = [ReentrantLock() for _ in 1:n]
+                @sync for idx in todo
+                    Threads.@spawn lock(() -> separate(idx), worker_locks[mod1(idx, n)])
+                end
+            else
+                foreach(separate, todo)
             end
-        else
-            foreach(separate, todo)
-        end
         catch err
-            timeout = err isa TimeoutException ||
-                      (err isa CompositeException && all(e -> e isa TaskFailedException && e.task.result isa TimeoutException, err.exceptions))
-            timeout || rethrow()
-            # never throw from the callback: reject x̂ (it was not verified) and stop the master
-            params.stats.data["BVHStatus"] = "Timeout_Submodel"
-            params.stats.data["Opt_status_override"] = "Timeout_Submodel"
-            for sub in subs
-                isempty(sub.leader_vars) && continue
-                coeffs, constant = Dict{VariableRef,Float64}(), Ref(1.0)
-                _bvh_add_nogood!(coeffs, constant, sub.leader_vars, xhat, 1.0)   # 1 - g(x) <= 0
-                MOI.submit(master.model, MOI.LazyConstraint(cb_data),
-                    @build_constraint(constant[] + sum(c * x for (x, c) in coeffs) <= 0))
-                break
-            end
-            _bvh_request_termination!(cb_data, master.model)
-            return
+            _bvh_is_timeout(err) || rethrow()
+            timeout = true
         end
         for idx in todo
+            isassigned(cuts, idx) || continue
             cache[_bvh_key(subs[idx], xhat)] = cuts[idx]
             add_stat!(params.stats, "BVHSeparations", 1)
         end
 
         submitted = false
-        for (sub, subcuts) in zip(subs, cuts), cut in subcuts
-            _bvh_violated(cut, callback_value(cb_data, master.t[name(sub)])) || continue
-            MOI.submit(master.model, MOI.LazyConstraint(cb_data), _bvh_constraint(master, cut))
-            add_stat!(params.stats, cut.feasibility ? "BVHFeasCuts" : "BVHOptCuts", 1)
-            submitted = true
+        for (idx, sub) in enumerate(subs)
+            isassigned(cuts, idx) || continue
+            _record_subvalue!(subvalues, msolkey, name(sub), _bvh_subvalue(cuts[idx]))
+            for cut in cuts[idx]
+                _bvh_violated(cut, callback_value(cb_data, master.t[name(sub)])) || continue
+                MOI.submit(master.model, MOI.LazyConstraint(cb_data), _bvh_constraint(master, cut))
+                add_stat!(params.stats, cut.feasibility ? "BVHFeasCuts" : "BVHOptCuts", 1)
+                submitted = true
+            end
         end
-        # without a violated cut, Gurobi accepts x̂ as its new incumbent
-        !submitted && !isnothing(pareto) && pareto.mode == :core_point && _bvh_update_core!(pareto.core, xhat)
+        t_values = Dict(name(sub) => callback_value(cb_data, master.t[name(sub)]) for sub in subs)
+        _track_verified_solution!(cb_data, master, master.sub_names, t_values, subvalues, msolkey, verified)
+
+        if timeout
+            params.stats.data["BVHStatus"] = "Timeout_Submodel"
+            params.stats.data["Opt_status_override"] = "Timeout_Submodel"
+            _bvh_request_termination!(cb_data, master.model)
+        elseif !submitted && !isnothing(pareto) && pareto.mode == :core_point
+            # without a violated cut, Gurobi accepts x̂ as its new incumbent
+            _bvh_update_core!(pareto.core, xhat)
+        end
     end
     add_stat!(params.stats, "SepaTime", sepatime)
 end
@@ -731,7 +749,14 @@ function solve_with_BVH!(inst::Instance, params::BVHparam)
     set_seed!(model, params.solver, get_seed(params))
     set_silent(model)
     cache = Dict{Any,Vector{BVHCut}}()
-    set_attribute(model, MOI.LazyConstraintCallback(), cb -> _bvh_callback(cb, inst, cache, params, start, pareto))
+    subvalues = Dict()   # per master solution and subsolver: its value, or `nothing` if infeasible
+    verified = _new_verified_record(model)
+    master.incumbent_override[] = nothing
+    # Gurobi may call the callback from several master threads; it owns the caches and follower models
+    callback_lock = ReentrantLock()
+    set_attribute(model, MOI.LazyConstraintCallback(), cb -> lock(callback_lock) do
+        _bvh_callback(cb, inst, cache, params, start, pareto; subvalues=subvalues, verified=verified)
+    end)
 
     try
         optimize!(model)
@@ -754,13 +779,20 @@ function solve_with_BVH!(inst::Instance, params::BVHparam)
     status = termination_status(model)
     set_optimization_status_stats(status, params)
     new_stat!(params.stats, "runtime", time() - start)
+    optimal = _proven_optimal(model, params.stats)
+    reported = nothing
     if primal_status(model) == MOI.FEASIBLE_POINT
-        mobj = objective_value(model)
-        new_stat!(params.stats, "Opt", mobj)
-        print_solution_to_file(mobj, Dict(JuMP.name(x) => value(x) for x in master.leader_vars), params)
+        # without proven optimality, the incumbent may not have been separated
+        reported = optimal ? objective_value(model) :
+            _report_incumbent!(master, master.t, master.sub_names, subvalues, verified, params; solver="BVH")
+        if !isnothing(reported)
+            new_stat!(params.stats, "Opt", reported)
+            print_solution_to_file(reported, Dict(JuMP.name(x) => _reported_value(master, x) for x in master.leader_vars), params)
+        end
     end
     try
-        new_stat!(params.stats, "gap", JuMP.relative_gap(model))
+        new_stat!(params.stats, "gap", optimal ? JuMP.relative_gap(model) :
+                                       isnothing(reported) ? Inf : _reported_relative_gap(model, reported))
     catch
         new_stat!(params.stats, "gap", Inf)
     end
