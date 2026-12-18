@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.7.3
+
+### Major changes
+
+- **New solver `BVH`:** the Benders subproblem decomposition of Byeon and Van
+  Hentenryck (arXiv:1902.04375) for followers that are linear programs with
+  binary leader variables in their linking constraints. For each leader
+  decision, BVH solves the followers and a response problem, and adds a stable
+  optimality cut on one variable `t` per subsolver in a lazy constraint
+  callback.
+  - Without dual bounds, the cut has a no-good term with an upper bound `M_k`
+    on the follower value, computed from the follower LP.
+  - With dual bounds (`set_big_m`, only `y <= x` links), BVH uses the classical
+    dualized cut: the master holds the follower's LP dual with
+    McCormick-linearized products and needs no no-good term (stat
+    `BVHDualBoundFollowers`). Followers with and without dual bounds can be
+    mixed.
+  - Followers that share coupling constraints are merged into one subsolver.
+  - Settings: `partial_decomposition` (follower constraints in the initial
+    master), `parallel_separation`, `parallel_subsolvers`, and
+    `pareto = :none | :core_point | :coefficients` (Pareto cuts in the form of
+    Papadakos, 2008). `set_follower_bound` gives a lower bound on a
+    follower's contribution.
+  - New Core page and Interface section in the documentation.
+- **Pareto-optimal cuts of the LP connectors (GBC):** the dual and primal
+  connectors use one Magnanti–Wong step: among the optimal connector points
+  (within `pareto_band_tolerance`), maximize the value of the optimality cut
+  at a reference point. The settings differ only in its weights.
+  - `PARETO_OPTIMALITY_ONLY`: the existing heuristic (small coefficients);
+    with Gurobi, the dual connector still solves it as a hierarchical
+    objective.
+  - New `PARETO_CORE_POINT` (`"Core"` in configuration files): the core point
+    of Papadakos (2008), moved toward each accepted master solution. The
+    combinatorial connector uses its minimal cover for both settings.
+  - The primal connector solves the LP dual of the same step.
+
+### Smaller changes
+
+- **Statistics:** the Pareto time is reported per connector:
+  `ConnectorLPTimeParetoDual`, `ConnectorLPTimeParetoPrimal` and
+  `ConnectorLPTimeParetoBlC` (replacing `ConnectorLPTimePareto`). The new stat
+  `ConnectorParetoStep` states how the Pareto step runs (`"none"`,
+  `"hierarchical"`, `"separate phase"`, `"minimal cover"`); the hierarchical
+  step is timed within `ConnectorLPTimeLP`.
+- **Documentation:** the dual connector page defines the general Pareto step
+  and its two weight choices; the primal page gives its dual with general
+  weights.
+
 ## 0.7.2
 
 ### Major changes

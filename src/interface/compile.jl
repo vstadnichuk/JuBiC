@@ -331,6 +331,7 @@ function _direct_linking_model(m::JuBiCModel)
         g.objective_sense, g.objective, g.has_objective = f.objective_sense, _remap(f.objective, vmap), f.has_objective
         g.subsolver, g.bilevel_subsolver, g.big_m = f.subsolver, f.bilevel_subsolver, f.big_m
         g.subsolver_zero_leader_weight = f.subsolver_zero_leader_weight
+        g.value_bound = f.value_bound
         push!(t.followers, g)
         for a in f.resources
             y, x = f.links[a]
@@ -564,6 +565,127 @@ function compile(m::JuBiCModel, s::StrongDuality, report::CompatibilityReport, w
         product_mode=s.product, copy_master=false, verbose=false,
         block_callback=isempty(m.couplings) ? nothing : add_couplings)
     return CompiledModel(instance, leader_map, 0.0)
+end
+
+############ BVH ############
+#
+# Every connected component of the coupling graph (see `_coupling_components`)
+# becomes one BVH subsolver, named by its followers joined with "+". Linking and
+# coupling constraints are added in the form lhs(y) <sense> rhs0 - Σ a x with the
+# leader variables on the right-hand side (`BVHRow`). Only leader variable names
+# of the master appear in the rows, so the cuts are built in master variables.
+
+"""
+Add `func <sense> 0` (follower variables mapped by `ymap`, leader variables kept
+as master variables `leader_map[x]`) to `model` as a `BVHRow`.
+"""
+function _bvh_row!(model, m::JuBiCModel, func::AffExpr, sense::Symbol, ymap, leader_map)
+    lhs = AffExpr(0.0)
+    x_terms = Tuple{VariableRef,Float64}[]
+    for (v, coef) in func.terms
+        if _owner_label(m, v) === :leader
+            push!(x_terms, (leader_map[v], Float64(coef)))
+        else
+            add_to_expression!(lhs, Float64(coef), ymap[v])
+        end
+    end
+    rhs0 = -Float64(JuMP.constant(func))
+    con = sense == :le ? @constraint(model, lhs <= rhs0) :
+          sense == :ge ? @constraint(model, lhs >= rhs0) : @constraint(model, lhs == rhs0)
+    return BVHRow(con, rhs0, x_terms)
+end
+
+"""The linking constraints of follower `f` as `func <sense> 0`."""
+_bvh_linking(f::FollowerData) = vcat(
+    [(1.0 * f.links[a][1] - f.links[a][2], :le) for a in f.resources],
+    [(func, sense) for (_, func, sense) in f.general_links],
+)
+
+"""The keys of the linking constraints of follower `f`, in the order of `_bvh_linking`."""
+_bvh_linking_keys(f::FollowerData) = vcat(collect(f.resources), [a for (a, _, _) in f.general_links])
+
+function _bvh_member(m::JuBiCModel, f::FollowerData, response, rmap, leader_map, optimizer;
+                     leader=nothing, dual_bounds::Bool=false)
+    fm, refmap = copy_model(f.model)
+    set_optimizer(fm, optimizer)
+    set_silent(fm)
+    c = _remap(_follower_objective(f), refmap)
+    @objective(fm, Min, c)
+    rows = [_bvh_row!(fm, m, func, sense, refmap, leader_map) for (func, sense) in _bvh_linking(f)]
+    nogood = unique(x for row in rows for (x, _) in row.x_terms)
+    resources = Dict{Any,VariableRef}(a => leader_map[x] for (a, x) in _bvh_resources(m, f))
+    value_row = @constraint(response, _remap(_follower_objective(f), rmap) <= 0)
+    dual_value = nothing
+    if dual_bounds
+        # the big-M values of the follower bound the duals of its linking constraints
+        big_m = _big_m_function(m, f)
+        bounds = [isempty(row.x_terms) ? Inf : Float64(big_m(a)) for (row, a) in zip(rows, _bvh_linking_keys(f))]
+        dual_value = _bvh_dual_block!(leader, fm, rows, bounds, c, f.name)
+    end
+    return BVHMember(f.name, fm, rows, c, f.subsolver, resources, value_row, nogood, f.value_bound, dual_value)
+end
+
+function compile(m::JuBiCModel, s::BVH, report::CompatibilityReport, wrapper::SolverWrapper)
+    optimizer = () -> get_next_optimizer(wrapper)
+    leader, leader_map = _copy_leader(m, optimizer)
+    _, r_terms = _split_upper_objective(m)
+    groups = _coupling_components(m)
+    group_of = Dict(m.followers[i].name => g for (g, group) in enumerate(groups) for i in group)
+
+    subs = SubSolverBVH[]
+    t = Dict{String,VariableRef}()
+    master_obj = objective_function(leader)
+    for (g, group) in enumerate(groups)
+        fs = m.followers[group]
+        sub_name = join((f.name for f in fs), "+")
+        response = JuMP.Model(optimizer)
+        set_silent(response)
+        rmap = Dict{VariableRef,Any}()
+        response_rows = BVHRow[]
+        members = BVHMember[]
+        leader_contribution = AffExpr(0.0)
+        for f in fs
+            vmap = _copy_block!(response, f.model; relax=false, prefix="$(f.name)_")
+            merge!(rmap, vmap)
+            append!(response_rows, [_bvh_row!(response, m, func, sense, vmap, leader_map) for (func, sense) in _bvh_linking(f)])
+            add_to_expression!(leader_contribution, _remap(r_terms[f.name], vmap))
+            push!(members, _bvh_member(m, f, response, vmap, leader_map, optimizer;
+                leader=leader, dual_bounds=f.name in get(report.decisions, :dual_bounds, String[])))
+        end
+        for (_, func, sense) in m.couplings
+            f = first(l for l in (_owner_label(m, v) for v in keys(func.terms)) if l isa FollowerData)
+            group_of[f.name] == g || continue
+            push!(response_rows, _bvh_row!(response, m, func, sense, rmap, leader_map))
+        end
+        @objective(response, Min, leader_contribution)
+        leader_vars = unique(x for row in vcat(response_rows, [r for mb in members for r in mb.rows]) for (x, _) in row.x_terms)
+        push!(subs, SubSolverBVH(sub_name, members, response, response_rows, leader_vars))
+        t[sub_name] = @variable(leader, base_name = "bvh_t[$(sub_name)]")
+        add_to_expression!(master_obj, t[sub_name])
+    end
+    @objective(leader, Min, master_obj)
+
+    # initial master of the paper: follower, linking and coupling constraints with t >= r(y)
+    if s.partial_decomposition
+        all_vars = Dict{VariableRef,Any}(leader_map)
+        contribution = Dict(name => AffExpr(0.0) for name in keys(t))
+        for (g, group) in enumerate(groups), f in m.followers[group]
+            vmap = _copy_block!(leader, f.model; relax=false, prefix="pd_$(f.name)_")
+            merge!(all_vars, vmap)
+            for (func, sense) in _bvh_linking(f)
+                _add_sense_constraint!(leader, _remap(func, all_vars), sense)
+            end
+            add_to_expression!(contribution[subs[g].name], _remap(r_terms[f.name], vmap))
+        end
+        _add_couplings!(leader, m, all_vars)
+        for (name, expr) in contribution
+            @constraint(leader, t[name] >= expr)
+        end
+    end
+
+    master_leader_vars = unique(x for sub in subs for x in sub.leader_vars)
+    master = BVHMaster(leader, t, master_leader_vars, [sub.name for sub in subs])
+    return CompiledModel(Instance(master, subs), leader_map, 0.0)
 end
 
 """

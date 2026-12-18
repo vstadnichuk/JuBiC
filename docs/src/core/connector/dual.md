@@ -25,21 +25,58 @@ solution ``\bar x``.
 3. Call `separation!` with ``(s, k, g)`` and leader weight 1. If it returns a
    violated ``y``, add its row and go to step 2.
 
-**Pareto-optimal cuts.** With `pareto` and Gurobi, the LP gets a hierarchical
-objective: first the connector objective, then
+With `pareto`, a Pareto step follows step 3, see below.
+
+## Pareto-Optimal Cuts
+
+``(D)`` usually has many optimal points. Following
+[Magnanti and Wong (1981)](https://doi.org/10.1287/opre.29.3.464), the Pareto
+step selects the one whose optimality cut has the largest value at a reference
+point. For a reference point ``x^\circ`` with follower cost ``c^\circ``, the
+cut of the point ``(s, k, g)`` has the value
 
 ```math
-\min\; \sum_{a \in A} k_a + M g, \qquad M = \max\{r_{\bar p} - L, 0\} + 0.1 ,
+(1 - G)(s - \bar c g) + G L - \sum_{a \in A} u_a x^\circ_a k_a - (c^\circ - \bar c) g,
+\qquad G = \sum_{a:\, \bar y_a = 1} (1 - x^\circ_a),
 ```
 
-where ``L`` is the lower bound on the follower's contribution
-(`lower_bound_obj_contribution`). ``M`` exceeds the range ``r_{\bar p} - L`` of
-the follower's contribution, so a smaller ``g`` is preferred over smaller
-``k_a``. The first objective may lose `pareto_band_tolerance`. With
-`integer_obj`, ``M`` is rounded up. Both objectives are optimized in the same
-solves of steps 2–3. With other LP solvers, after step 3 a second LP minimizes
-``\sum_a k_a + M g`` subject to the connector objective staying within
-`pareto_band_tolerance` of its optimum, again with pricing.
+where ``u_a`` is the capacity of resource ``a``, ``L`` the lower bound on the
+follower's contribution (`lower_bound_obj_contribution`), and ``G`` the value
+of the cut's bound term ``\xi \sum_{a: \bar y_a = 1}(1 - x_a)``,
+``\xi = s - \bar c g - L``, at ``x^\circ``. Up to the constant ``G L``, the
+Pareto step therefore solves
+
+```math
+\max\Big\{ \sigma s - \sum_{a \in A} w_a k_a - w_g g \;:\; (s, k, g) \text{ feasible for } (D),\;
+  s - \sum_{a \in A} \hat x_a k_a - \bar c\, g \ge z^* - \varepsilon \Big\}
+```
+
+with the weights ``\sigma = 1 - G``, ``w_a = u_a x^\circ_a``,
+``w_g = c^\circ - G \bar c``, where ``z^*`` is the optimal value of ``(D)`` and
+``\varepsilon`` is `pareto_band_tolerance`. It uses the same pricing as steps
+2–3. The `pareto` settings differ only in the weights.
+
+**Heuristic weights (`PARETO_OPTIMALITY_ONLY`).**
+``\sigma = 1``, ``w_a = 1 + \hat x_a``, ``w_g = \bar c + M`` with
+
+```math
+M = \max\{r_{\bar p} - L, 0\} + 0.1 ,
+```
+
+rounded up with `integer_obj`. This is the reference point
+``u_a x^\circ_a = 1 + \hat x_a``, ``c^\circ = \bar c + M`` without the bound
+term (``G = 0``); it lies outside ``[0, 1]``. On the optimal face, the
+objective equals ``z^* - \sum_a k_a - M g``, so the step minimizes
+``\sum_a k_a + M g``: small coefficients, and a small ``g`` first because ``M``
+exceeds the range of the follower's contribution. With Gurobi, this objective
+is the second objective of a hierarchical objective, optimized in the same
+solves as steps 2–3.
+
+**Core point weights (`PARETO_CORE_POINT`).** ``x^\circ`` is the core point of
+Papadakos (2008): it starts at 0.5 and moves halfway to every master solution
+that GBC accepts, and ``c^\circ = \bar c``. This gives ``\sigma = 1 - G``,
+``w_a = u_a x^\circ_a``, ``w_g = (1 - G) \bar c``. The bounds ``k_a \le B``
+(``B`` at least the current ``k_a`` and ``M``) keep the restricted LP bounded.
 
 ## Feasibility Cuts
 

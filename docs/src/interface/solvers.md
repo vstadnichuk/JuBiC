@@ -14,6 +14,7 @@ following table summarizes them.
 | [`BlC` (automatic big-M)](#BlC-with-automatic-big-M) | Core | a bilevel subsolver per follower | [Branch](https://github.com/vstadnichuk/JuBiC/tree/automated-benders-like-cut-generation-and-its-application-to-the-bilevel-network-design-problem), [Core](../core/blc_lag.md) |
 | [`MibS`](#MibS) | AddOn | a working MibS binary | [MibS (COIN-OR)](https://github.com/coin-or/MibS), [AddOn](../addon/mibs.md) |
 | [`StrongDuality`](#StrongDuality) | AddOn | followers with integral LP relaxations | [Survey](https://doi.org/10.1016/j.ejco.2021.100007) |
+| [`BVH`](#BVH) | Core | LP followers | [Paper](https://arxiv.org/abs/1902.04375), [Core](../core/bvh.md) |
 
 Some solvers require additional user input, given in the *Requirements*
 column. When you call `optimize!`, JuBiC first checks these requirements. If
@@ -342,4 +343,75 @@ objective_value(model)    # 7.0
 # products as big-M constraints, with bounds on the dual variables
 set_big_m(model, (a, follower) -> 10.0)
 optimize!(model, StrongDuality(product = :big_m))
+```
+
+## BVH
+
+BVH is the Benders subproblem decomposition of Byeon and Van Hentenryck,
+[*Benders Subproblem Decomposition for Bilevel Problems with Convex Follower*](https://arxiv.org/abs/1902.04375)
+(INFORMS Journal on Computing, 2022), for followers that are linear programs.
+For every leader decision, it solves the follower LPs and a response problem
+whose duals give a cut on the followers' contribution. The algorithm is
+described on the [Core page](../core/bvh.md).
+
+The form of the cuts is chosen per follower:
+
+- **With big-M values** ([`set_big_m`](@ref)): the classical form. The values
+  bound the duals of the follower's linking constraints, and the master
+  contains the follower's LP dual. This needs linking constraints of the form
+  ``y \le x``.
+- **Otherwise:** the no-good form, with an upper bound ``M_k`` on the follower
+  objective. Set it with `set_follower_bound`; otherwise BVH computes it from
+  the follower LP.
+
+Followers that share [coupling constraints](coupling.md) are separated together
+as one follower.
+
+**Requirements**
+- Every follower is an LP: all follower variables are continuous. A linking constraint ``y_a \le x_a`` may have a continuous ``y_a``.
+- All leader variables in linking constraints are binary. General linking constraints are used as written.
+- To use custom subsolvers, give the linking constraints in the form ``y \le x``. The subsolver only computes ``O_k``, with the query weights ``\alpha = 1``, ``\beta = 0``, ``k = 0``.
+
+**Parameters** (besides the common ones)
+- `partial_decomposition = true`: copy the follower constraints into the master.
+- `pareto = :none`: Pareto selection of the cuts, `:core_point` (largest cut value at a core point) or `:coefficients` (small cut coefficients).
+
+**Example usage**
+
+The running example with continuous follower variables:
+
+```julia
+model = JuBiCModel()
+@variable(Upper(model), x[A], Bin)
+@constraint(Upper(model), sum(x[a] for a in A) >= 2)
+F1 = Follower(model, "Customer1")
+@variable(F1, 0 <= y1[A] <= 1)
+@constraint(F1, sum(y1[a] for a in A) == 1)
+@objective(F1, Min, sum(c1[a] * y1[a] for a in A))
+@linking(F1, [a in A], y1[a] <= x[a])
+F2 = Follower(model, "Customer2")
+@variable(F2, 0 <= y2[A] <= 1)
+@constraint(F2, sum(y2[a] for a in A) == 1)
+@objective(F2, Min, sum(c2[a] * y2[a] for a in A))
+@linking(F2, [a in A], y2[a] <= x[a])
+@objective(Upper(model), Min,
+    sum(d[a] * x[a] for a in A) + sum(r[a] * (y1[a] + y2[a]) for a in A))
+
+# no-good form
+optimize!(model, BVH(time_limit = 60.0, threads_master = 4))
+objective_value(model)    # 7.0
+
+# bounds M_k on the follower objectives
+set_follower_bound(F1, 3.0)
+set_follower_bound(F2, 3.0)
+
+# separate the followers in parallel, without follower constraints in the master
+optimize!(model, BVH(parallel_separation = true, parallel_subsolvers = 2,
+                     partial_decomposition = false))
+
+# classical form: bounds on the duals of the linking constraints
+set_big_m(F1, a -> 10.0)
+set_big_m(F2, a -> 10.0)
+optimize!(model, BVH(pareto = :core_point))
+solver_statistics(model).data["BVHDualBoundFollowers"]    # "Customer1, Customer2"
 ```

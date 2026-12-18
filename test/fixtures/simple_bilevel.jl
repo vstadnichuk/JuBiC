@@ -470,6 +470,41 @@ function build_interface_integer_linking()
     return model, x, z
 end
 """
+    build_interface_lp_facility_example(; coupling = :none)
+
+The facility example with continuous follower variables (LP followers, as
+needed by BVH). The followers' LPs are integral, so the optima equal those of
+`build_interface_facility_example` (objective 7). `coupling`:
+
+- `:none`: no coupling constraint;
+- `:single`: `y1[1] <= x[3]`, a coupling constraint of customer 1 only;
+- `:joint`: `y1[2] + y2[3] <= 1 + x[1]`, coupling both customers (objective 8).
+
+Returns `(model, x, y1, y2, F1, F2)`.
+"""
+function build_interface_lp_facility_example(; coupling=:none)
+    A = 1:3
+    d, r, c1, c2 = [1, 1, 1], [5, 1, 4], [1, 2, 3], [3, 2, 1]
+    model = JuBiCModel()
+    @variable(Upper(model), x[A], Bin)
+    @constraint(Upper(model), sum(x[a] for a in A) >= 2)
+    F1 = Follower(model, "Customer1")
+    @variable(F1, 0 <= y1[A] <= 1)
+    @constraint(F1, sum(y1[a] for a in A) == 1)
+    @objective(F1, Min, sum(c1[a] * y1[a] for a in A))
+    @linking(F1, [a in A], y1[a] <= x[a])
+    F2 = Follower(model, "Customer2")
+    @variable(F2, 0 <= y2[A] <= 1)
+    @constraint(F2, sum(y2[a] for a in A) == 1)
+    @objective(F2, Min, sum(c2[a] * y2[a] for a in A))
+    @linking(F2, [a in A], y2[a] <= x[a])
+    coupling == :single && @coupling(model, y1[1] <= x[3])
+    coupling == :joint && @coupling(model, y1[2] + y2[3] <= 1 + x[1])
+    @objective(Upper(model), Min, sum(d[a] * x[a] for a in A) + sum(r[a] * (y1[a] + y2[a]) for a in A))
+    return model, x, y1, y2, F1, F2
+end
+
+"""
     build_interface_coupling_example()
 
 The facility example with the coupling constraint `y1[2] + y2[3] <= 1 + x[1]`:

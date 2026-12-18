@@ -7,6 +7,8 @@ the infrastructure shared by all solvers:
   [Benders-like cuts (BlC)](blc.md), the latter with user-provided big-M values
   or with [automatically generated coefficients](blc_lag.md) (BlCLag). The
   Interface treats both BlC variants as one solver `BlC` with a big-M mode.
+  [BVH](bvh.md), the Benders subproblem decomposition of Byeon and Van
+  Hentenryck, for LP followers.
 - **Model objects.** `Instance`, the master wrappers, and the
   [subsolver interface](subsolvers.md) with the built-in follower subsolvers
   ([`SubSolverJuMP`](subsolver_jump.md),
@@ -23,7 +25,7 @@ directly through the **expert API**:
 
 - [Core overview](overview.md): instances, masters, subsolvers, and parameters.
 - [Expert API example](expert_api.md): the toy problem built by hand.
-- Solver pages: [GBC](gbc.md), [BlC](blc.md), [BlCLag](blc_lag.md).
+- Solver pages: [GBC](gbc.md), [BlC](blc.md), [BlCLag](blc_lag.md), [BVH](bvh.md).
 - Subsolvers: [interface](subsolvers.md), [SubSolverJuMP](subsolver_jump.md),
   [SubSolverBlCJuMP](subsolver_blc_jump.md), [A*](astar.md).
 - [Custom (sub)solvers](extending.md): implementing your own.

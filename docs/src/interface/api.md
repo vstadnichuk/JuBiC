@@ -30,6 +30,7 @@ add_coupling_constraint!
 set_big_m
 set_subsolver
 set_bilevel_subsolver
+set_follower_bound
 ```
 
 ## Solvers
@@ -40,6 +41,7 @@ GBC
 BlC
 MibS
 StrongDuality
+BVH
 OutputOptions
 set_solver
 selected_solver

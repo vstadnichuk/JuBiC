@@ -180,17 +180,17 @@ function genBenderslike_cut!(subLP::ConnectorLP_BlC{T}, link_vals::Dict{T,Float6
         pobj = value(new_obj)
 
         # pareto optimality step for optimality cuts
-        if params.pareto == PARETO_OPTIMALITY_AND_FEASIBILITY || params.pareto == PARETO_OPTIMALITY_ONLY
+        if params.pareto != PARETO_NONE
             time_limit_pareto = time_limit - time_iterate
             pareto_snapshot = _connector_solution_snapshot(subLP)
             pareto_start = time()
             try
                 @debug "Start pareto-optimal Benders cut generation procedure for ConnectorLP_BlC $(name(subLP.sub_solver)) for optimality cut construction with remaining time limit $time_limit_pareto."
                 pareto_optimal_decomposition_BlC(subLP, new_obj, params, time_limit_pareto)
-                _add_connector_time!(params.stats, "ConnectorLPTimePareto", time() - pareto_start)
+                _add_connector_time!(params.stats, "ConnectorLPTimeParetoBlC", time() - pareto_start)
                 pobj = value(new_obj)
             catch err
-                _add_connector_time!(params.stats, "ConnectorLPTimePareto", time() - pareto_start)
+                _add_connector_time!(params.stats, "ConnectorLPTimeParetoBlC", time() - pareto_start)
                 @warn "Pareto-optimal cut generation failed for ConnectorLP_BlC $(name(subLP.sub_solver)). JuBiC falls back to the pre-pareto connector solution and continues with the standard cut. Error: $(sprint(showerror, err))"
                 _set_pareto_numerics_status!(params)
                 subLP.numeric_state[:cut_solution_snapshot] = pareto_snapshot

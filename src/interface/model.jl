@@ -43,12 +43,13 @@ mutable struct FollowerData
     big_m::Union{Nothing,Function}
     general_links::Vector{Tuple{Any,AffExpr,Symbol}}  # (resource key, func, sense) of general linking constraints func <op> 0, as written
     subsolver_zero_leader_weight::Bool  # the custom subsolver answers queries with leader_weight = 0
+    value_bound::Union{Nothing,Float64}  # upper bound on the follower objective (BVH), see `set_follower_bound`
 end
 
 FollowerData(name::String) = FollowerData(
     name, JuMP.Model(), MOI.MIN_SENSE, zero(AffExpr), false, Any[],
     Dict{Any,Tuple{VariableRef,VariableRef}}(), nothing, nothing, nothing,
-    Tuple{Any,AffExpr,Symbol}[], true,
+    Tuple{Any,AffExpr,Symbol}[], true, nothing,
 )
 
 """
@@ -477,7 +478,8 @@ JuMP.objective_sense(v::FollowerView) = v.data.objective_sense
 
 Set the big-M values of the Benders-like cuts, a model parameter used by
 `BlC` (user big-M) and by the bilevel follower subsolver of `BlC` with
-automatic big-M.
+automatic big-M. `StrongDuality(product = :big_m)` and `BVH` use `big_m(a)` as
+a bound on the dual of the linking constraint of resource `a`.
 
 For a follower, `big_m` is called as `big_m(a)` or, if that method exists,
 as the cost-aware `big_m(a, follower_cost, x_values)`. For the whole model,
@@ -531,6 +533,20 @@ JuMP model or the subsolver set with `set_subsolver`.
 """
 function set_bilevel_subsolver(F::FollowerView, solve::Function)
     F.data.bilevel_subsolver = solve
+    return nothing
+end
+
+"""
+    set_follower_bound(F::FollowerView, M::Real)
+
+Set an upper bound `M` on the objective of follower `F` (in minimization form)
+over all leader decisions, a model parameter used by `BVH`. It is the big-M
+value of the no-good term of the BVH cuts. Without it, BVH computes a bound
+from the follower's LP with the leader decision relaxed.
+"""
+function set_follower_bound(F::FollowerView, M::Real)
+    isfinite(M) || throw(ArgumentError("The follower bound must be finite."))
+    F.data.value_bound = Float64(M)
     return nothing
 end
 

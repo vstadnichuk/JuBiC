@@ -40,11 +40,22 @@ pool is kept for later master solutions.
 ## Pareto-Optimal Cuts
 
 ``(D)`` usually has many optimal points, which give cuts of different
-strength at other master solutions. With `pareto`, the connector selects an
-optimal point that gives a strong cut for optimality cuts. Details can be
-found on the respective connector page. Feasibility cuts are not refined; the
-legacy setting `PARETO_OPTIMALITY_AND_FEASIBILITY` acts as
-`PARETO_OPTIMALITY_ONLY` and gives a warning.
+strength at other master solutions. With `pareto`, the connector selects the
+optimal point whose optimality cut has the largest value at a reference point
+(Magnanti–Wong). The [dual connector](dual.md#Pareto-Optimal-Cuts) page
+defines this step; the [primal connector](primal.md) solves its LP dual. The
+settings differ only in the reference point:
+
+| `pareto` | Reference point |
+|---|---|
+| `PARETO_NONE` | none: the first optimal point |
+| `PARETO_OPTIMALITY_ONLY` | a fixed heuristic point, which prefers small coefficients |
+| `PARETO_CORE_POINT` | the core point of Papadakos (2008) |
+
+The combinatorial connector uses its minimal cover for both Pareto settings.
+Feasibility cuts are not refined; the legacy setting
+`PARETO_OPTIMALITY_AND_FEASIBILITY` acts as `PARETO_OPTIMALITY_ONLY` and gives
+a warning.
 
 ## Abstract Connector LP
 

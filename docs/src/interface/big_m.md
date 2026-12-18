@@ -37,3 +37,12 @@ precedence:
 ```julia
 set_big_m(model, (a, follower_name) -> 10.0)
 ```
+
+## Dual Bounds
+
+[`StrongDuality(product = :big_m)`](solvers.md#StrongDuality) and
+[`BVH`](solvers.md#BVH) use the same values as bounds
+``|\lambda_a| \le M_a`` on the duals of the linking constraints ``y_a \le x_a``
+of the follower LP. They call the function with the resource as the only
+argument (`big_m(a)`, or `big_m(a, follower_name)` for the whole model).
+BVH uses the no-good form of its cuts for a follower without such a method.

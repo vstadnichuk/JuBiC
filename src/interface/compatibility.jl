@@ -284,6 +284,114 @@ function check_compatibility(m::JuBiCModel, s::StrongDuality)
     return _finish(b, s)
 end
 
+"""
+    _coupling_components(m) -> Vector{Vector{Int}}
+
+Group the followers of `m` (by index) into the connected components of the
+coupling graph: two followers are adjacent if a coupling constraint contains
+variables of both. Coupling constraints with variables of a single follower do
+not merge followers.
+"""
+function _coupling_components(m::JuBiCModel)
+    n = length(m.followers)
+    parent = collect(1:n)
+    root(i) = parent[i] == i ? i : (parent[i] = root(parent[i]))
+    index = Dict(f.name => i for (i, f) in enumerate(m.followers))
+    for (_, func, _) in m.couplings
+        members = unique(index[l.name] for l in (_owner_label(m, v) for v in keys(func.terms)) if l isa FollowerData)
+        for i in members[2:end]
+            parent[root(i)] = root(members[1])
+        end
+    end
+    groups = Dict{Int,Vector{Int}}()
+    for i in 1:n
+        push!(get!(groups, root(i), Int[]), i)
+    end
+    return sort!(collect(values(groups)); by=first)
+end
+
+"""
+The leader variable of a linking constraint `y - x <= 0` (one follower and one
+leader variable with coefficients 1 and -1, no constant), or `nothing`. With a
+continuous `y`, `@linking(F, y[a] <= x[a])` is stored in this form as a general
+linking constraint.
+"""
+function _interdiction_leader(m::JuBiCModel, func::AffExpr, sense::Symbol)
+    (sense == :le && length(func.terms) == 2 && iszero(JuMP.constant(func))) || return nothing
+    coefs = Dict(_owner_label(m, v) === :leader ? :x => (v, c) : :y => (v, c) for (v, c) in func.terms)
+    (haskey(coefs, :x) && haskey(coefs, :y) && coefs[:y][2] == 1 && coefs[:x][2] == -1) || return nothing
+    return coefs[:x][1]
+end
+
+"""The resources of follower `f` for BVH: resource => leader variable of the links in interdiction form."""
+function _bvh_resources(m::JuBiCModel, f::FollowerData)
+    resources = Dict{Any,VariableRef}(a => f.links[a][2] for a in f.resources)
+    for (a, func, sense) in f.general_links
+        x = _interdiction_leader(m, func, sense)
+        isnothing(x) || (resources[a] = x)
+    end
+    return resources
+end
+
+function check_compatibility(m::JuBiCModel, s::BVH)
+    b = _ReportBuilder()
+    _check_bilevel_structure!(b, m)
+    for f in m.followers
+        isnothing(f.subsolver) && continue
+        other = [a for (a, func, sense) in f.general_links if isnothing(_interdiction_leader(m, func, sense))]
+        isempty(other) || _error!(b, :general_linking_custom_subsolver,
+            "Follower $(f.name) has a custom subsolver and linking constraints that are not of the form y <= x " *
+            "($(join(repr.(other), ", "))). To use custom subsolvers, give the linking constraints in interdiction form y <= x.")
+    end
+    for f in m.followers
+        if !_follower_has_model(f)
+            _error!(b, :empty_follower, "Follower $(f.name) has no JuMP model, which BVH needs for its LP.")
+            continue
+        end
+        integers = [v for v in all_variables(f.model) if is_binary(v) || is_integer(v)]
+        isempty(integers) || _error!(b, :integer_follower,
+            "BVH needs LP followers, but follower $(f.name) has the integer variable(s) $(join(string.(first(integers, 5)), ", "))" *
+            (length(integers) > 5 ? ", ..." : "") * ". Declare the follower variables continuous " *
+            "(a linking constraint y[a] <= x[a] may have a continuous y[a]).")
+        for a in f.resources
+            x = f.links[a][2]
+            _is_binary_valued(x) || _error!(b, :nonbinary_linking,
+                "BVH needs binary leader variables in linking constraints, but $(x) of resource $(repr(a)) is not binary.")
+        end
+        for (a, func, _) in f.general_links, x in keys(func.terms)
+            JuMP.owner_model(x) === m.leader && !_is_binary_valued(x) && _error!(b, :nonbinary_linking,
+                "BVH needs binary leader variables in linking constraints, but $(x) in the linking constraint of follower $(f.name) for resource $(repr(a)) is not binary.")
+        end
+        isnothing(f.bilevel_subsolver) || _warning!(b, :bilevel_subsolver_ignored,
+            "BVH does not use bilevel subsolvers; the bilevel subsolver of follower $(f.name) is ignored.")
+        b.decisions[Symbol("subsolver_", f.name)] = isnothing(f.subsolver) ? :jump_model : :custom
+    end
+    b.decisions[:followers] = Dict(join((m.followers[i].name for i in g), "+") => [m.followers[i].name for i in g]
+                                   for g in _coupling_components(m))
+    b.decisions[:partial_decomposition] = s.partial_decomposition
+    # big-M values bound the duals of the linking constraints: classical cuts without no-good term
+    dual_bounds = String[]
+    for f in m.followers
+        has_big_m(m, f) || continue
+        other = [a for (a, func, sense) in f.general_links if isnothing(_interdiction_leader(m, func, sense))]
+        big_m = _big_m_function(m, f)
+        keys_f = _bvh_linking_keys(f)
+        if !isempty(keys_f) && !applicable(big_m, first(keys_f))
+            _warning!(b, :dual_bounds_ignored,
+                "The big-M function of follower $(f.name) has no method big_m(a), which BVH uses as the bound on the dual " *
+                "of the linking constraint of resource a. BVH uses the no-good form for this follower.")
+        elseif isempty(other)
+            push!(dual_bounds, f.name)
+        else
+            _warning!(b, :dual_bounds_ignored,
+                "The big-M values of follower $(f.name) bound only the duals of linking constraints y <= x, but it has " *
+                "other linking constraints ($(join(repr.(other), ", "))). BVH uses the no-good form for this follower.")
+        end
+    end
+    b.decisions[:dual_bounds] = dual_bounds
+    return _finish(b, s)
+end
+
 function check_compatibility(m::JuBiCModel, s::AbstractJuBiCSolver)
     b = _ReportBuilder()
     _error!(b, :unknown_solver, "No compatibility check is implemented for solver $(solver_name(s)).")

@@ -66,6 +66,11 @@ end
 
 _params(s::MibS, wrapper, folder, stats) = MibSparam(s.output.debug, folder, stats, Float64(s.time_limit))
 
+_params(s::BVH, wrapper, folder, stats) = BVHparam(
+    wrapper, s.output.debug, folder, s.output.format, stats, s.time_limit, s.seed,
+    s.threads_master, s.threads_sub, s.parallel_separation, s.parallel_subsolvers, s.partial_decomposition,
+    _check_bvh_pareto(s.pareto))
+
 _params(s::StrongDuality, wrapper, folder, stats) =
     MIPparam(wrapper, s.output.debug, folder, s.output.format, stats, s.time_limit, s.seed, s.threads)
 
@@ -94,6 +99,7 @@ function _master_model(instance::Instance)
     master isa BlCMaster && return master.hpr
     master isa BlCLagMaster && return master.model
     master isa MIPMaster && return master.mymip
+    master isa BVHMaster && return master.model
     return nothing
 end
 

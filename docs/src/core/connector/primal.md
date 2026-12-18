@@ -23,35 +23,25 @@ The LP dual of ``(D)`` on the pool ``P' \subseteq P``, with one variable
 capacities ``\hat x`` and the follower's optimal value ``\bar c``. The duals of
 the three row types are ``s``, ``-k_a`` and ``-g``.
 
-**Pareto-optimal cuts.** Following
-[Magnanti and Wong (1981)](https://doi.org/10.1287/opre.29.3.464), a
-Pareto-optimal cut is searched among the optimal points of ``(D)``: an
-additional constraint keeps the connector objective at its optimal value
-``z^*`` of ``(P)``, and a second objective selects one of these points. JuBiC
-uses the heuristic objective ``\min \sum_a k_a + M g`` (``M`` as for the
-[dual connector](dual.md)):
-
-```math
-\min\Big\{ \sum_{a \in A} k_a + M g \;:\; (s, k, g) \text{ feasible for } (D),\;
-  s - \sum_{a \in A} \hat x_a k_a - \bar c\, g \ge z^* - \varepsilon \Big\},
-```
-
-where ``\varepsilon`` is `pareto_band_tolerance`. Dualizing this LP brings it
-back to the space of the variables ``f``; ``\mu`` is the dual variable of the
-additional constraint:
+**Pareto-optimal cuts.** The primal connector solves the LP dual of the
+[Pareto step of the dual connector](dual.md#Pareto-Optimal-Cuts) with weights
+``\sigma``, ``w_a``, ``w_g``, in the form of Papadakos (2008). The dual
+variables ``\mu`` of the band constraint and ``\beta_a`` of the bounds
+``k_a \le B`` become new columns, and the weights become right-hand sides:
 
 ```math
 \begin{aligned}
-(P_M)\quad \min\quad & \sum_{p \in P'} r_p f_p - (z^* - \varepsilon)\, \mu \\
-\text{s.t.}\quad & \sum_{p \in P'} f_p - \mu = 0 && [s] \\
-& \sum_{p \in P' :\, a \in A_p} f_p - \hat x_a \mu \le 1 \quad a \in A && [k_a] \\
-& \sum_{p \in P'} c_p f_p - \bar c\, \mu \le M && [g] \\
-& f \ge 0,\; \mu \ge 0 .
+(P_M)\quad \min\quad & \sum_{p \in P'} r_p f_p - (z^* - \varepsilon)\, \mu + B \sum_{a \in A} \beta_a \\
+\text{s.t.}\quad & \sum_{p \in P'} f_p - \mu = \sigma && [s] \\
+& \sum_{p \in P' :\, a \in A_p} f_p - \hat x_a \mu - \beta_a \le w_a \quad a \in A && [k_a] \\
+& \sum_{p \in P'} c_p f_p - \bar c\, \mu \le w_g && [g] \\
+& f \ge 0,\; \mu \ge 0,\; \beta \ge 0 .
 \end{aligned}
 ```
 
-``(P_M)`` uses the same columns as ``(P)``. Only the column ``\mu``, the
-right-hand sides and the objective change.
+The columns ``\beta`` are used only for `PARETO_CORE_POINT`. For example, with
+the core point weights the right-hand sides are ``1 - G``, ``u_a x^\circ_a``
+and ``(1 - G)\bar c``. ``(P_M)`` uses the same columns ``f`` as ``(P)``.
 
 ## Optimality Cuts
 

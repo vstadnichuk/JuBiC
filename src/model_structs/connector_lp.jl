@@ -93,7 +93,27 @@ function name(clp::AbstractConnectorLP)
 end
 
 function _reset_numeric_state!(subLP::AbstractConnectorLP)
+    core = get(subLP.numeric_state, :core_point, nothing)   # kept across solves (PARETO_CORE_POINT)
     empty!(subLP.numeric_state)
+    isnothing(core) || (subLP.numeric_state[:core_point] = core)
+    return nothing
+end
+
+"""
+    _core_point(subLP) -> Dict
+
+Core point `x°` of the connector over its resources (`PARETO_CORE_POINT`). It
+starts at 0.5 and moves halfway to every accepted master solution
+(`_update_core_point!`), as proposed by Papadakos (2008).
+"""
+_core_point(subLP::AbstractConnectorLP) =
+    get!(() -> Dict{Any,Float64}(a => 0.5 for a in subLP.A), subLP.numeric_state, :core_point)
+
+function _update_core_point!(subLP::AbstractConnectorLP, x_vals)
+    core = _core_point(subLP)
+    for a in subLP.A
+        core[a] = 0.5 * (core[a] + Float64(x_vals[a]))
+    end
     return nothing
 end
 
@@ -570,6 +590,7 @@ function genBenders_cut!(subLP::AbstractConnectorLP{T}, link_vals::Dict{T,Float6
             bigMcut = nothing
         else
             _prepare_optimality!(subLP, xcoef, optL2, optL2_risk, params)
+            subLP.numeric_state[:y_vals] = y_vals   # resources of the follower optimum (core point phase)
             # Add the connector row (column) of the follower optimum p̄ before the first solve
             # (Algorithm 1, line 9 of the BLagC paper). It bounds the connector objective by γ_p̄.
             _add_follower_optimum_row!(subLP, optL2, optL2_risk, y_vals)
@@ -587,17 +608,14 @@ function genBenders_cut!(subLP::AbstractConnectorLP{T}, link_vals::Dict{T,Float6
                 pareto_snapshot = _connector_solution_snapshot(subLP)
                 pareto_start = time()
                 try
-                    if !haskey(params.stats.data, "ConnectorLPTimePareto")
-                        new_stat!(params.stats, "ConnectorLPTimePareto", 0.0)
-                    end
                     @debug "Start pareto-optimal Benders cut generation procedure for connector $(subLP) for optimality cut construction with remaining time limit $time_limit_pareto."
                     _pareto_phase!(subLP, xcoef, optL2, optL2_risk, params, time_limit_pareto)
-                    _add_connector_time!(params.stats, "ConnectorLPTimePareto", time() - pareto_start)
+                    _add_connector_time!(params.stats, _pareto_time_key(subLP), time() - pareto_start)
                     time_limit_build_cut = time_limit_pareto
                     pobj = _connector_objective_value(subLP, xcoef, optL2)
                 catch err
                     err isa TimeoutException && rethrow()
-                    _add_connector_time!(params.stats, "ConnectorLPTimePareto", time() - pareto_start)
+                    _add_connector_time!(params.stats, _pareto_time_key(subLP), time() - pareto_start)
                     @warn "Pareto-optimal cut generation failed for connector $(subLP). JuBiC falls back to the pre-pareto connector solution and continues with the standard cut. Error: $(sprint(showerror, err))"
                     params.stats.data["Opt_status_override"] = "Numerics"
                     params.stats.data["GBCStatus"] = "Numerics"
@@ -624,8 +642,9 @@ end
 
 ############ Shared helpers of both connector types ############
 
-_pareto_optimality_requested(params::GBCparam) =
-    params.pareto == PARETO_OPTIMALITY_ONLY || params.pareto == PARETO_OPTIMALITY_AND_FEASIBILITY
+_pareto_optimality_requested(params::GBCparam) = params.pareto != PARETO_NONE
+
+_core_point_requested(params::GBCparam) = params.pareto == PARETO_CORE_POINT
 
 """
     _connector_objective_value(subLP, xcoef, optL2)
@@ -646,6 +665,49 @@ contribution to the leader objective plus 0.1, rounded up for integer objectives
 function _pareto_weight(subLP::AbstractConnectorLP, optL2_risk, params::GBCparam)
     M = max(Float64(optL2_risk) - Float64(subLP.lower_bound_obj_contribution), 0.0) + 0.1
     return params.integer_obj ? ceil(M) : M
+end
+
+"""
+Objective `σ s - Σ_a kweights[a] k_a - gweight g` of the Pareto step (Magnanti–Wong): the value
+of the optimality cut at a reference point, maximized among the connector solutions within
+`pareto_band_tolerance` of the optimum. `box = true` bounds `k` in this step to keep the
+restricted LP bounded.
+"""
+struct ParetoDirection
+    sigma::Float64
+    kweights::Dict{Any,Float64}
+    gweight::Float64
+    box::Bool
+end
+
+"""
+    _pareto_direction(subLP, xcoef, optL2, optL2_risk, params) -> ParetoDirection
+
+The reference point of the Pareto step. For a point `x°` with follower cost `c°`, the optimality
+cut has the value
+
+    (1 - G)(s - c̄ g) + G L - Σ_a u_a x°_a k_a - (c° - c̄) g,   G = Σ_{a: ȳ_a = 1} (1 - x°_a),
+
+where `G` is the value of the cut's bound term `ξ Σ_{a: ȳ_a = 1} (1 - x_a)` (`ξ = s - c̄ g - L`)
+and `u_a` the capacity of resource `a`.
+
+- `PARETO_OPTIMALITY_ONLY` (heuristic): `u_a x°_a = 1 + u_a x̂_a`, `c° = c̄ + M`, without the bound
+  term (`G = 0`). On the optimal band, this is `min Σ k + M g` (`_pareto_weight`); the point is
+  outside `[0, 1]`.
+- `PARETO_CORE_POINT` (Papadakos): `x°` the core point of the connector (`_core_point`) and
+  `c° = c̄`; it needs the resources `ȳ` of the follower optimum.
+"""
+function _pareto_direction(subLP::AbstractConnectorLP, xcoef, optL2, optL2_risk, params::GBCparam)
+    cbar = Float64(optL2)
+    if _core_point_requested(params)
+        core = _core_point(subLP)
+        y_vals = subLP.numeric_state[:y_vals]
+        G = sum((1.0 - core[a] for a in subLP.A if _resource_value(y_vals, a) > 1e-8); init=0.0)
+        kw = Dict{Any,Float64}(a => capacity_linking(subLP.sub_solver, a, params) * core[a] for a in subLP.A)
+        return ParetoDirection(1.0 - G, kw, (1.0 - G) * cbar, true)
+    end
+    M = _pareto_weight(subLP, optL2_risk, params)
+    return ParetoDirection(1.0, Dict{Any,Float64}(a => 1.0 + Float64(xcoef[a]) for a in subLP.A), cbar + M, false)
 end
 
 """
@@ -677,6 +739,23 @@ function _add_follower_optimum_row!(subLP::AbstractConnectorLP, optL2, optL2_ris
     return nothing
 end
 
+"""The statistic with the time of the separate Pareto phase of a connector (`CONNECTOR_PARETO_TIME_KEYS`)."""
+_pareto_time_key(::AbstractConnectorLP) = "ConnectorLPTimeParetoDual"
+
+"""
+How the connectors of a GBC run select Pareto-optimal cuts (statistic `ConnectorParetoStep`):
+`"none"`, `"hierarchical"` (dual connector with Gurobi and `PARETO_OPTIMALITY_ONLY`: a second
+objective in the same LP solves, timed in `ConnectorLPTimeLP`), `"minimal cover"` (combinatorial
+connector, not timed separately) or `"separate phase"` (timed in `ConnectorLPTimeParetoDual` or
+`ConnectorLPTimeParetoPrimal`).
+"""
+function _connector_pareto_step(params::GBCparam)
+    _pareto_optimality_requested(params) || return "none"
+    params.connector == :combinatorial && return "minimal cover"
+    params.connector == :dual && !_core_point_requested(params) && params.solver isa GurobiSolver && return "hierarchical"
+    return "separate phase"
+end
+
 ############ ConnectorLP (dual) ############
 
 _supports_hierarchical(subLP::ConnectorLP, params::GBCparam) =
@@ -704,12 +783,12 @@ function _prepare_optimality!(subLP::ConnectorLP, xcoef, optL2, optL2_risk, para
     obj = lp[:s] - Float64(optL2) * lp[:g] - sum(xcoef[a] * lp[:k][a] for a in subLP.A)
     subLP.numeric_state[:objective] = obj
     _clear_multiobjective!(lp)
-    if _pareto_optimality_requested(params) && _supports_hierarchical(subLP, params)
+    if _pareto_optimality_requested(params) && !_core_point_requested(params) && _supports_hierarchical(subLP, params)
         # Pareto-optimal cuts as a hierarchical objective: maximize the connector objective
-        # first, then minimize Σ k + M g on its optimal face (up to pareto_band_tolerance).
-        M = _pareto_weight(subLP, optL2_risk, params)
-        pareto_obj = sum(lp[:k][a] for a in subLP.A) + M * lp[:g]
-        @objective(lp, Max, [obj, -pareto_obj])
+        # first, then the cut value at the reference point on its optimal face (up to
+        # pareto_band_tolerance). The core point needs a bound on k and its own phase.
+        direction = _pareto_direction(subLP, xcoef, optL2, optL2_risk, params)
+        @objective(lp, Max, [obj, _pareto_objective(subLP, direction)])
         MOI.set(lp, Gurobi.MultiObjectivePriority(1), 2)
         MOI.set(lp, Gurobi.MultiObjectivePriority(2), 1)
         MOI.set(lp, Gurobi.MultiObjectiveAttribute(1, "ObjNAbsTol"), max(0.0, Float64(params.pareto_band_tolerance)))
@@ -724,8 +803,13 @@ end
 
 _needs_pareto_phase(subLP::ConnectorLP) = !get(subLP.numeric_state, :hierarchical_pareto, false)
 
+"""The Pareto objective `σ s - Σ_a w_a k_a - w_g g` of `direction` in the dual connector."""
+_pareto_objective(subLP::ConnectorLP, d::ParetoDirection) =
+    d.sigma * subLP.lp[:s] - sum(d.kweights[a] * subLP.lp[:k][a] for a in subLP.A; init=AffExpr(0.0)) - d.gweight * subLP.lp[:g]
+
 function _pareto_phase!(subLP::ConnectorLP, xcoef, optL2, optL2_risk, params::GBCparam, time_limit)
-    return pareto_optimal_decomposition(subLP, subLP.numeric_state[:objective], optL2, params, time_limit)
+    direction = _pareto_direction(subLP, xcoef, optL2, optL2_risk, params)
+    return pareto_optimal_decomposition(subLP, subLP.numeric_state[:objective], direction, optL2_risk, params, time_limit)
 end
 
 function _prepare_feasibility!(subLP::ConnectorLP, xcoef, params::GBCparam; homogeneous::Bool)
@@ -837,6 +921,10 @@ function _primal_set_objective!(P::ConnectorLPPrimal)
     end
     if phase == :pareto
         add_to_expression!(obj, Float64(P.numeric_state[:pareto_mu_cost]), P.mu)
+        B = get(P.numeric_state, :pareto_box_cost, nothing)
+        if !isnothing(B)
+            foreach(β -> add_to_expression!(obj, Float64(B), β), values(P.lp[:pareto_box]))
+        end
     elseif phase == :phase1
         add_to_expression!(obj, 1.0, P.w)
     elseif phase == :phase1_bigM
@@ -849,6 +937,9 @@ end
 function _primal_fix_auxiliary_columns!(P::ConnectorLPPrimal)
     set_upper_bound(P.mu, 0.0)
     set_upper_bound(P.w, 0.0)
+    if haskey(object_dictionary(P.lp), :pareto_box)
+        foreach(β -> set_upper_bound(β, 0.0), values(P.lp[:pareto_box]))
+    end
     return nothing
 end
 
@@ -864,24 +955,28 @@ function _prepare_optimality!(P::ConnectorLPPrimal, xcoef, optL2, optL2_risk, pa
 end
 
 _needs_pareto_phase(P::ConnectorLPPrimal) = true
+_pareto_time_key(::ConnectorLPPrimal) = "ConnectorLPTimeParetoPrimal"
 
 """
     _pareto_phase!(P::ConnectorLPPrimal, xcoef, optL2, optL2_risk, params, time_limit)
 
-Pareto-optimal duals from the primal: solve the LP dual of
-`min Σ k + M g` over the optimal face `s - x̄'k - c̄ g ≥ z* - tol` of the connector,
+Pareto-optimal duals from the primal: the LP dual of the Pareto step of the dual connector,
+`max σ s - Σ_a w_a k_a - w_g g` (`ParetoDirection`) over the optimal face
+`s - x̄'k - c̄ g ≥ z* - tol`, in the form of Papadakos,
 
-    min Σ_p γ_p f_p - (z* - tol) μ   s.t.  Σ_p f_p - μ = 0,  Σ_{p ∋ a} f_p - x̄_a μ ≤ 1,  Σ_p c_p f_p - c̄ μ ≤ M,
+    min Σ_p γ_p f_p - (z* - tol) μ + B Σ_a β_a
+    s.t. Σ_p f_p - μ = σ,  Σ_{p ∋ a} f_p - x̄_a μ - β_a ≤ w_a,  Σ_p c_p f_p - c̄ μ ≤ w_g,
 
-in the same model (column `mu`, new right-hand sides), with the same column generation.
+in the same model (columns `mu` and, for `direction.box`, `β_a` for the bounds `k_a <= B`),
+with the same column generation.
 """
 function _pareto_phase!(P::ConnectorLPPrimal, xcoef, optL2, optL2_risk, params::GBCparam, time_limit)
     zstar = Float64(objective_value(P.lp))
     tol = max(0.0, Float64(params.pareto_band_tolerance))
-    M = _pareto_weight(P, optL2_risk, params)
+    direction = _pareto_direction(P, xcoef, optL2, optL2_risk, params)
     cbar = P.numeric_state[:cbar]
 
-    _primal_set_rhs!(P, 0.0, 1.0, M)
+    _primal_set_rhs!(P, direction.sigma, direction.kweights, direction.gweight)
     set_normalized_coefficient(P.conv, P.mu, -1.0)
     for a in P.A
         set_normalized_coefficient(P.res[a], P.mu, -Float64(xcoef[a]))
@@ -890,12 +985,34 @@ function _pareto_phase!(P::ConnectorLPPrimal, xcoef, optL2, optL2_risk, params::
     delete_upper_bound(P.mu)
     P.numeric_state[:primal_phase] = :pareto
     P.numeric_state[:pareto_mu_cost] = -(zstar - tol)
+    P.numeric_state[:pareto_box_cost] = nothing
+    if direction.box
+        P.numeric_state[:pareto_box_cost] =
+            max(_pareto_weight(P, optL2_risk, params), maximum(values(_point_k(P)); init=0.0))
+        foreach(delete_upper_bound, values(_primal_box_columns!(P)))
+    end
     _primal_set_objective!(P)
 
     if params.debbug_out
         write_to_file(P.lp, "$(params.output_folder_path)/conLP_ParetoInit_$(name(P.sub_solver)).$(params.file_format_output)")
     end
     return iterate_subsolver(P, params, time_limit; phase="pareto")
+end
+
+"""
+The columns `β_a` (coefficient -1 in the resource row of `a`) whose cost `B` bounds `k_a <= B` in
+the Pareto step; created on first use and fixed to zero otherwise.
+"""
+function _primal_box_columns!(P::ConnectorLPPrimal)
+    haskey(object_dictionary(P.lp), :pareto_box) && return P.lp[:pareto_box]
+    cols = Dict{Any,VariableRef}()
+    for a in P.A
+        β = @variable(P.lp, lower_bound = 0.0, upper_bound = 0.0, base_name = "beta[$(a)]")
+        set_normalized_coefficient(P.res[a], β, -1.0)
+        cols[a] = β
+    end
+    P.lp[:pareto_box] = cols
+    return cols
 end
 
 function _prepare_feasibility!(P::ConnectorLPPrimal, xcoef, params::GBCparam; homogeneous::Bool)
@@ -1426,60 +1543,39 @@ end
 
 
 """
-    pareto_optimal_decomposition(subLP::AbstractConnectorLP, lp_obj, g_obj_coef, params::GBCparam)
+    pareto_optimal_decomposition(subLP::ConnectorLP, lp_obj, direction::ParetoDirection, optL2_risk, params, time_limit)
 
-When called after LP was solved to optimality, transforms the LP to generate a pareto-optimal cut and then resolves it.
-
-# Arguments
-- 'subLP::ConnectorLP': The LP
-- 'lp_obj': The LP objective function (as JuMP expression)
-- 'g_obj_coef': The coefficient of g in the objective function, i.e., the current solution value of the follower problem for selected master solution, or 0 if infeasible.
-- 'params::GBCparam': The parameters
-- 'time_limit': The runtime limit for this subroutine. In case of time out, throw an 'TimeoutException'
+Pareto step of the dual connector after `iterate_subsolver` (Magnanti–Wong): keep the connector
+objective `lp_obj` within `pareto_band_tolerance` of its optimum and maximize the Pareto objective
+of `direction` (see `_pareto_direction`), again with pricing. With `direction.box`, the bounds
+`k_a <= B` (B at least the current k and `_pareto_weight`) keep the restricted LP bounded.
+Throws a `TimeoutException` at the time limit.
 """
-function pareto_optimal_decomposition(subLP::ConnectorLP, lp_obj, g_obj_coef, params::GBCparam, time_limit)
-    # resolve the subLP with steps necessary for pareto-optimal cuts
-    cssol = value(subLP.lp[:s])
-    cgsol = value(subLP.lp[:g])  # TODO: no rounding of g value for pareto optimal cut good idea 
-
-    # The 0.1 term -> you still want to minimize the g
-    bigMterm = (cssol - g_obj_coef * cgsol - subLP.lower_bound_obj_contribution) + 0.1 # this is just an educated guess, i.e., heuristic pareto-optimal cut generation
-    if bigMterm < 0
-        error(
-            "We got a negative big_m in ConnectorLP $(name(subLP)) because s=$(cssol), g=$(cgsol), gcoef=$(g_obj_coef), and bound=$(subLP.lower_bound_obj_contribution).",
-        )
+function pareto_optimal_decomposition(subLP::ConnectorLP, lp_obj, direction::ParetoDirection, optL2_risk,
+                                      params::GBCparam, time_limit)
+    lp = subLP.lp
+    current_obj = objective_value(lp)
+    tol = _pareto_band_tolerance(subLP, current_obj, 0.0, params)
+    if direction.box
+        B = max(_pareto_weight(subLP, optL2_risk, params), maximum(values(_point_k(subLP)); init=0.0))
+        lp[:pBd_core_k] = [@constraint(lp, lp[:k][a] <= B) for a in subLP.A]
     end
-    if params.integer_obj
-        # The Pareto coefficient is an objective-side big-M.  When the
-        # objective is integer-valued, round it upward so the Pareto phase
-        # cannot lose the incumbent objective cell through underestimation.
-        bigMterm = ceil(bigMterm)
-    end
-
-    # build adjusted model
-    current_obj = objective_value(subLP.lp)
-    pBd_obj = sum(subLP.lp[:k]) + bigMterm * subLP.lp[:g]
-    pBd_tol = _pareto_band_tolerance(subLP, current_obj, g_obj_coef, params)
-    @objective(subLP.lp, Min, pBd_obj)
-    @constraint(subLP.lp, pBd_const_lb, lp_obj >= current_obj - pBd_tol)
-    @constraint(subLP.lp, pBd_const_ub, lp_obj <= current_obj + pBd_tol)
-    @debug "Pareto band for connector $(name(subLP.sub_solver)) fixes the original objective within +/-$(pBd_tol) around $(current_obj)."
-
-    # print pareto adjusted model to file in debbug mode 
+    @objective(lp, Max, _pareto_objective(subLP, direction))
+    @constraint(lp, pBd_const_lb, lp_obj >= current_obj - tol)
+    @constraint(lp, pBd_const_ub, lp_obj <= current_obj + tol)
+    @debug "Pareto band for connector $(name(subLP.sub_solver)) fixes the original objective within +/-$(tol) around $(current_obj)."
     if params.debbug_out
-        write_to_file(
-            subLP.lp,
-            "$(params.output_folder_path)/conLP_ParetoInit_$(name(subLP.sub_solver)).$(params.file_format_output)",
-        )
+        write_to_file(lp, "$(params.output_folder_path)/conLP_ParetoInit_$(name(subLP.sub_solver)).$(params.file_format_output)")
     end
-
-    # resolve optimization problem
     iterate_subsolver(subLP, params, time_limit; phase="pareto")
 end
 
-
 function pareto_optimal_decomposition_cleanup(subLP::ConnectorLP)
     # do the cleanup required for pareto-optimal Benders cuts
+    if haskey(object_dictionary(subLP.lp), :pBd_core_k)
+        delete(subLP.lp, subLP.lp[:pBd_core_k])
+        unregister(subLP.lp, :pBd_core_k)
+    end
     if haskey(object_dictionary(subLP.lp), :pBd_const_lb)
         delete(subLP.lp, subLP.lp[:pBd_const_lb])
         unregister(subLP.lp, :pBd_const_lb)

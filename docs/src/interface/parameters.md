@@ -24,7 +24,7 @@ input).
 |---|---|---|
 | `threads_master`, `threads_sub`, `parallel_separation`, `parallel_subsolvers` | see [Parallelization](parallelization.md) | Threads and workers |
 | `integer_objective` | `false` | The objective values are integral; JuBiC rounds numerically integral values in the cut generation |
-| `pareto` | `PARETO_OPTIMALITY_ONLY` | Pareto-optimal optimality cuts: `PARETO_NONE` or `PARETO_OPTIMALITY_ONLY` (GBC, and BlC with automatic big-M). The legacy setting `PARETO_OPTIMALITY_AND_FEASIBILITY` acts as `PARETO_OPTIMALITY_ONLY` and gives a warning |
+| `pareto` | `PARETO_OPTIMALITY_ONLY` | Reference point of the [Pareto-optimal cuts](../core/connector/index.md#Pareto-Optimal-Cuts): `PARETO_NONE` (no Pareto step), `PARETO_OPTIMALITY_ONLY` (heuristic point, small coefficients; GBC, and BlC with automatic big-M) or `PARETO_CORE_POINT` (core point; GBC with `connector = :dual` or `:primal`, otherwise as `PARETO_OPTIMALITY_ONLY`). The legacy setting `PARETO_OPTIMALITY_AND_FEASIBILITY` acts as `PARETO_OPTIMALITY_ONLY` and gives a warning |
 | `warmstart` | `true` | Keep the cut-generating LPs between iterations (GBC, and BlC with automatic big-M) |
 
 **GBC only**
@@ -60,6 +60,16 @@ input).
 |---|---|---|
 | `product` | `:indicator` | Linearization of the products of leader variables and duals: `:indicator` (Gurobi [indicator constraints](https://docs.gurobi.com/projects/optimizer/en/current/concepts/modeling/constraints.html#simple-constraints)) or `:big_m` (needs [big-M values](big_m.md)) |
 | `threads` | `8` | Threads of the MIP solver |
+
+## BVH
+
+| Parameter | Default | Description |
+|---|---|---|
+| `threads_master`, `threads_sub`, `parallel_separation`, `parallel_subsolvers` | see [Parallelization](parallelization.md) | Threads and workers |
+| `partial_decomposition` | `true` | Add the follower constraints to the master problem |
+| `pareto` | `:none` | [Pareto selection](../core/bvh.md#Pareto-Cuts) of the cuts: `:none`, `:core_point` or `:coefficients` |
+
+The form of the cuts follows from the model: followers with [big-M values](big_m.md) use the classical form, the others the no-good form.
 
 ## Output
 

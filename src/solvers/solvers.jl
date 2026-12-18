@@ -22,6 +22,8 @@ Solve the passed insatnce with our GBCSolver employing hierarchical decompositio
 """
 function solve_instance!(inst::Instance, params::GBCparam)
     _warn_legacy_pareto(params.pareto)
+    params.pareto == PARETO_CORE_POINT && params.connector == :combinatorial &&
+        @warn "PARETO_CORE_POINT needs an LP connector; connector = :combinatorial uses its minimal cover (as for PARETO_OPTIMALITY_ONLY) instead."
     logger, io = new_file_logger(
         params.output_folder_path * "/debuglogGBC.txt",
         params.debbug_out;
@@ -92,6 +94,31 @@ function solve_instance!(inst::Instance, params::BlCLagparam)
         end
     finally
         # Ensure that even if an error occurs, we close the logger/file handle!
+        close(io)
+    end
+    return params.stats
+end
+
+"""
+    solve_instance!(inst::Instance, params::BVHparam)
+
+Solve the passed instance with the BVH solver (Benders subproblem decomposition
+of Byeon and Van Hentenryck for LP followers).
+
+# Returns
+- 'stats': The statistics collected while solving.
+"""
+function solve_instance!(inst::Instance, params::BVHparam)
+    logger, io = new_file_logger(
+        params.output_folder_path * "/debuglogBVH.txt",
+        params.debbug_out;
+        enable_output_logs=should_write_output_logs(params),
+    )
+    try
+        with_logger(logger) do
+            solve_with_BVH!(inst, params)
+        end
+    finally
         close(io)
     end
     return params.stats

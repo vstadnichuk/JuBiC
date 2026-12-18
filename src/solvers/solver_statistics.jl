@@ -46,9 +46,20 @@ function add_stat!(stats::RunStats, name::String, value::Any)
     stats.data[name] += value
 end
 
+"""
+Time of the separate Pareto phases, by connector: the dual connector (core point, or the
+heuristic without Gurobi; with Gurobi the heuristic is a hierarchical objective timed in
+`ConnectorLPTimeLP`), the primal connector, and the LP of the Benders-like coefficients
+(`ConnectorLP_BlC`). The minimality pass of the combinatorial connector is not timed.
+"""
+const CONNECTOR_PARETO_TIME_KEYS = ("ConnectorLPTimeParetoDual", "ConnectorLPTimeParetoPrimal", "ConnectorLPTimeParetoBlC")
+
+"""The disjoint ConnectorLP timing statistics; `ConnectorLPTimeTotal` is their sum."""
+const CONNECTOR_TIME_KEYS = ("ConnectorLPTimeLP", "ConnectorLPTimePricing", CONNECTOR_PARETO_TIME_KEYS..., "ConnectorLPTimeTotal")
+
 """Initialize the disjoint ConnectorLP timing statistics."""
 function _ensure_connector_time_stats!(stats::RunStats)
-    for key in ("ConnectorLPTimeLP", "ConnectorLPTimePricing", "ConnectorLPTimePareto", "ConnectorLPTimeTotal")
+    for key in CONNECTOR_TIME_KEYS
         haskey(stats.data, key) || new_stat!(stats, key, 0.0)
     end
     return nothing

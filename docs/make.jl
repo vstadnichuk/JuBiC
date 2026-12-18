@@ -72,6 +72,7 @@ makedocs(
                 "Generalized Benders Cuts (GBC)" => "core/gbc.md",
                 "Benders-like Cuts (BlC)" => "core/blc.md",
                 "BlC with Lagrangian Coefficients (BlCLag)" => "core/blc_lag.md",
+                "Benders Subproblem Decomposition (BVH)" => "core/bvh.md",
             ],
             "Connector LP" => [
                 "Connector LP Framework" => "core/connector/index.md",

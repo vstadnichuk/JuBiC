@@ -29,7 +29,10 @@ JuBiC's generalized Benders cuts solver (the default solver).
 - `mip`: `SolverWrapper` for all MIPs/LPs (default: a new `GurobiSolver()`).
 - `time_limit = 3600.0`, `seed = 42`, `threads_master = 8`, `threads_sub = 8`.
 - `parallel_separation = false`, `parallel_subsolvers = 1`.
-- `pareto = PARETO_OPTIMALITY_ONLY`, `warmstart = true`, `trim_coeff = true`.
+- `pareto = PARETO_OPTIMALITY_ONLY`, `warmstart = true`, `trim_coeff = true`. Both Pareto settings
+  maximize the cut value at a reference point among the optimal connector solutions:
+  `PARETO_OPTIMALITY_ONLY` at a fixed heuristic point (small coefficients), `PARETO_CORE_POINT` at
+  the core point of Papadakos (LP connectors).
 - `partial_decomposition = true`: copy the LP relaxation of each follower into the master.
 - `big_m_with_lc = false`: strengthen cuts with BlC-style coefficients (needs bilevel-capable follower subsolvers).
 - `integer_objective = false`: the follower contributions to the leader objective are integral.
@@ -147,7 +150,49 @@ Base.@kwdef struct StrongDuality <: AbstractJuBiCSolver
     output::OutputOptions = OutputOptions()
 end
 
-solver_name(s::AbstractJuBiCSolver) = string(nameof(typeof(s)))
+"""
+    BVH(; kwargs...)
+
+The Benders subproblem decomposition of Byeon and Van Hentenryck
+([arXiv:1902.04375](https://arxiv.org/abs/1902.04375)) for bilevel problems with
+LP followers, in its numerically stable version: the cuts combine the duals of
+the leader's response problem with a no-good term over the binary leader
+variables of the linking constraints. Followers that share coupling
+constraints are separated together.
+
+# Solver parameters
+- `mip`, `time_limit = 3600.0`, `seed = 42`, `threads_master = 8`, `threads_sub = 8`.
+- `parallel_separation = false`, `parallel_subsolvers = 1`: separate the followers concurrently.
+- `partial_decomposition = true`: copy the follower constraints, linking and
+  coupling constraints into the master (the initial master of the paper).
+- `pareto = :none`: choice among the optimal dual solutions of the response
+  problem. `:core_point` takes the cut with the largest value at a core point
+  (Magnanti–Wong; the core point starts at 0.5 and moves halfway to every new
+  incumbent, as proposed by Papadakos). `:coefficients` takes the cut with the
+  smallest weighted sum of its coefficients, like GBC's `PARETO_OPTIMALITY_ONLY`.
+  Both solve one extra LP per optimality cut.
+- `output = OutputOptions()`.
+"""
+Base.@kwdef struct BVH <: AbstractJuBiCSolver
+    mip::Union{Nothing,SolverWrapper} = nothing
+    time_limit::Float64 = 3600.0
+    seed::Int = 42
+    threads_master::Int = 8
+    threads_sub::Int = 8
+    parallel_separation::Bool = false
+    parallel_subsolvers::Int = 1
+    partial_decomposition::Bool = true
+    pareto::Symbol = :none
+    output::OutputOptions = OutputOptions()
+end
+
+function _check_bvh_pareto(mode::Symbol)
+    mode in BVH_PARETO_MODES ||
+        throw(ArgumentError("Unknown BVH pareto setting :$(mode). Supported: $(join((":" * string(m) for m in BVH_PARETO_MODES), ", "))."))
+    return mode
+end
+
+solver_name(s::AbstractJuBiCSolver) =string(nameof(typeof(s)))
 
 _output(s::AbstractJuBiCSolver) = s.output
 
@@ -173,6 +218,7 @@ const _SOLVER_REGISTRY = Dict{String,Any}(
     "BlC" => BlC,
     "MibS" => MibS,
     "StrongDuality" => StrongDuality,
+    "BVH" => BVH,
 )
 
 """
@@ -201,15 +247,18 @@ function solver_from_config(config::AbstractDict)
     kwargs = Dict{Symbol,Any}()
     for (key, value) in config
         key == "solver" && continue
-        kwargs[Symbol(key)] = _config_value(Symbol(key), value)
+        kwargs[Symbol(key)] = _config_value(Symbol(key), value, name)
     end
     return _SOLVER_REGISTRY[name](; kwargs...)
 end
 
-function _config_value(key::Symbol, value)
-    if key == :pareto && value isa AbstractString
-        lookup = Dict("None" => PARETO_NONE, "OPT" => PARETO_OPTIMALITY_ONLY, "Both" => PARETO_OPTIMALITY_AND_FEASIBILITY)
-        haskey(lookup, value) || throw(ArgumentError("Unknown pareto setting \"$(value)\". Use None, OPT, or Both."))
+function _config_value(key::Symbol, value, solver::AbstractString="")
+    if key == :pareto && value isa AbstractString && solver == "BVH"
+        return Symbol(value)   # :none, :core_point, :coefficients
+    elseif key == :pareto && value isa AbstractString
+        lookup = Dict("None" => PARETO_NONE, "OPT" => PARETO_OPTIMALITY_ONLY, "Both" => PARETO_OPTIMALITY_AND_FEASIBILITY,
+                      "Core" => PARETO_CORE_POINT)
+        haskey(lookup, value) || throw(ArgumentError("Unknown pareto setting \"$(value)\". Use None, OPT, Core, or Both."))
         return lookup[value]
     elseif key in (:big_m, :follower, :product, :connector) && value isa AbstractString
         return Symbol(value)

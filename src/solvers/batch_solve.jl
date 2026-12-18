@@ -668,6 +668,8 @@ function _parse_pareto_cut(value)
         return PARETO_OPTIMALITY_ONLY
     elseif value_str == "Both" || value_str == "PARETO_OPTIMALITY_AND_FEASIBILITY"
         return PARETO_OPTIMALITY_AND_FEASIBILITY
+    elseif value_str == "Core" || value_str == "PARETO_CORE_POINT"
+        return PARETO_CORE_POINT
     end
     error("Unsupported pareto setting '$(value_str)' in experiment configuration.")
 end

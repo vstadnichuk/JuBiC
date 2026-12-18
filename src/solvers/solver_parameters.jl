@@ -66,14 +66,20 @@ end
 ###### Parameters for GBCsolver, i.e., the generation of Bilevel Lagrangian Cuts ######
 
 """
-Pareto-refinement mode used by GBC and BlCLag cut generation: `PARETO_NONE` or
-`PARETO_OPTIMALITY_ONLY` (Pareto-optimal optimality cuts). `PARETO_OPTIMALITY_AND_FEASIBILITY` is
-a legacy setting; it acts as `PARETO_OPTIMALITY_ONLY` with a warning.
+Pareto-refinement mode used by GBC and BlCLag cut generation. Both Pareto
+settings select, among the optimal connector solutions, the cut with the largest
+value at a reference point (Magnanti–Wong, see `_pareto_direction`):
+`PARETO_OPTIMALITY_ONLY` at a fixed heuristic point (small coefficients),
+`PARETO_CORE_POINT` at the core point of Papadakos (LP connectors of GBC; the
+combinatorial connector and BlCLag treat it as `PARETO_OPTIMALITY_ONLY`).
+`PARETO_NONE` keeps the first optimal solution. `PARETO_OPTIMALITY_AND_FEASIBILITY`
+is a legacy setting; it acts as `PARETO_OPTIMALITY_ONLY` with a warning.
 """
 @enum ParetoCut begin
     PARETO_NONE  # No Pareto cuts used
     PARETO_OPTIMALITY_ONLY  # Pareto cuts used for optimality cuts
     PARETO_OPTIMALITY_AND_FEASIBILITY  # legacy: acts as PARETO_OPTIMALITY_ONLY
+    PARETO_CORE_POINT  # Magnanti-Wong cuts at the core point of Papadakos (LP connectors of GBC)
 end
 
 function Base.string(po::ParetoCut)
@@ -83,6 +89,8 @@ function Base.string(po::ParetoCut)
         return "OPT"
     elseif po == PARETO_OPTIMALITY_AND_FEASIBILITY
         return "Both"
+    elseif po == PARETO_CORE_POINT
+        return "Core"
     else
         throw(ArgumentError("Unknown type of ParetoCut $(po)."))
     end
@@ -560,6 +568,49 @@ end
 function get_seed(param::BlCLagparam)
     return param.seed
 end
+
+
+###### Parameters for the BVH solver (Benders subproblem decomposition for LP followers) ######
+"""
+Parameters for the `BVH` solver.
+
+The parameters configure the solver wrapper, output behavior, runtime and
+thread limits, random seed, and the parallel separation of the followers.
+`partial_decomposition` records whether the follower constraints were copied
+into the master (the master itself is built by the caller).
+"""
+struct BVHparam <: SolverParam
+    solver::SolverWrapper
+    debbug_out::Bool  # if true, print additional output to files (debug messages and files during run of model)
+    output_folder_path::Any  # path to where to store output files
+    file_format_output::Any  # the ending for the file format to write models to file, e.g."lp" or "mps".
+    stats::RunStats  # Store statistics of the run here
+
+    runtime::Any  # the maximal runtime (in seconds)
+    seed::Integer  # random seed passed to the underlying solvers
+    threads_master::Any  # number of threads used in the master MIP problem
+    threads_sub_con::Any  # number of threads of each follower LP
+    parallel_separation::Bool  # if true, separate the followers concurrently
+    parallel_subsolvers::Integer  # number of follower workers allowed to run concurrently
+    partial_decomposition::Bool  # whether the follower constraints are part of the master
+    pareto::Symbol  # :none, :core_point (Magnanti-Wong at a core point) or :coefficients (small cut coefficients)
+end
+
+const BVH_PARETO_MODES = (:none, :core_point, :coefficients)
+
+BVHparam(solver, debbug_out, output_folder_path, file_format_output, stats::RunStats, runtime, seed,
+         threads_master, threads_sub_con, parallel_separation::Bool, parallel_subsolvers::Integer,
+         partial_decomposition::Bool) =
+    BVHparam(solver, debbug_out, output_folder_path, file_format_output, stats, runtime, seed,
+        threads_master, threads_sub_con, parallel_separation, parallel_subsolvers, partial_decomposition, :none)
+
+BVHparam(solver, debbug_out, output_folder_path, file_format_output, runtime) =
+    BVHparam(solver, debbug_out, output_folder_path, file_format_output, RunStats(), runtime, 42, 8, 8, false, 1, true)
+
+get_stats(param::BVHparam) = param.stats
+output_file_path(param::BVHparam) = param.output_folder_path
+should_debbug_print(param::BVHparam) = param.debbug_out
+get_seed(param::BVHparam) = param.seed
 
 
 ###### Parameter for the compact Solver (MIPSolver) that is a wrapper for underlying MIP solver ######

@@ -4,8 +4,8 @@ import MathOptInterface as MOI
 _gbc_test_tempdir() = JuBiC.repo_local_tempdir("tests", "gbc"; prefix="gbc_test")
 
 """GBC parameters with the given connector."""
-_gbc_param(folder; connector=:dual) =
-    GBCparam(GurobiSolver(), false, folder, "lp", JuBiC.RunStats(), 3600, 42, 8, 8, false, PARETO_OPTIMALITY_ONLY, true,
+_gbc_param(folder; connector=:dual, pareto=PARETO_OPTIMALITY_ONLY) =
+    GBCparam(GurobiSolver(), false, folder, "lp", JuBiC.RunStats(), 3600, 42, 8, 8, false, pareto, true,
         false, true, 1e9, 0, false; connector=connector)
 
 """The simple bilevel example (see `generate_gbc_simple_bilevel_instance`): optimum 1."""
@@ -18,6 +18,28 @@ function test_gbc_simple_bilevel()
 
     stats = solve_instance!(model, parameter)
     @test isapprox(stats.data["Opt"], 1; atol=GBC_TEST_OBJ_ATOL)
+end
+
+"""
+The connector time statistics: `ConnectorParetoStep` names how the Pareto step runs, only the
+connector's own Pareto key is used, and `ConnectorLPTimeTotal` is the sum of the parts.
+"""
+function test_gbc_connector_time_stats()
+    cases = [(:dual, PARETO_OPTIMALITY_ONLY, "hierarchical", ()),
+             (:dual, PARETO_CORE_POINT, "separate phase", ("ConnectorLPTimeParetoDual",)),
+             (:primal, PARETO_OPTIMALITY_ONLY, "separate phase", ("ConnectorLPTimeParetoPrimal",)),
+             (:combinatorial, PARETO_OPTIMALITY_ONLY, "minimal cover", ()),
+             (:dual, PARETO_NONE, "none", ())]
+    failures = String[]
+    for (connector, pareto, step, used) in cases
+        stats = solve_instance!(generate_gbc_simple_bilevel_instance(), _gbc_param(_gbc_test_tempdir(); connector, pareto))
+        d = stats.data
+        ok = isapprox(d["Opt"], 1; atol=GBC_TEST_OBJ_ATOL) && d["ConnectorParetoStep"] == step &&
+             all(d[k] == 0.0 for k in JuBiC.CONNECTOR_PARETO_TIME_KEYS if !(k in used)) &&
+             isapprox(d["ConnectorLPTimeTotal"], sum(d[k] for k in JuBiC.CONNECTOR_TIME_KEYS if k != "ConnectorLPTimeTotal"); atol=1e-9)
+        ok || push!(failures, "$(connector), $(pareto)")
+    end
+    @test failures == String[]
 end
 
 """Write the simple instance to files, read it back, and solve the copy."""
@@ -73,9 +95,10 @@ Cuts of a connector on a small non-zero-sum instance. The follower picks
 at least one item of a knapsack (`min -v'y`, `w'y <= 4`, `Σ y >= 1`, `y <= x`); the leader pays
 `r'y`. For every leader decision x̄ in turn (the cut pool is kept), the connector value equals the
 optimistic leader value θ(x̄), the optimality cut is tight at x̄ and below θ everywhere, and a
-feasibility cut separates x̄ from all leader decisions with a feasible follower.
+feasibility cut separates x̄ from all leader decisions with a feasible follower. With
+`PARETO_CORE_POINT`, the core point moves toward every x̄ in turn.
 """
-function test_connector_cuts(connector)
+function test_connector_cuts(connector, pareto=PARETO_OPTIMALITY_ONLY)
     A = [1, 2, 3, 4]
     v, w, r = [5, 4, 3, 2], [3, 2, 2, 1], [1, 6, 2, 7]
     X = [[(i >> (a - 1)) & 1 for a in A] for i in 0:15]
@@ -99,7 +122,7 @@ function test_connector_cuts(connector)
     @objective(sub, Min, follower_obj)
     sub_solver = SubSolverJuMP("SubCuts", sub, A, y, @expression(sub, sum(r[a] * y[a] for a in A)),
         follower_obj, timelimit -> (false, 0))
-    parameter = _gbc_param(_gbc_test_tempdir(); connector)
+    parameter = _gbc_param(_gbc_test_tempdir(); connector, pareto)
     JuBiC.ensure_worker_envs!(parameter.solver, 1)
     con = JuBiC.build_connectorLP(sub_solver, Dict(a => x[a] for a in A), theta_var, parameter, 60.0)
 
@@ -125,6 +148,7 @@ function test_connector_cuts(connector)
                     push!(failures, "x=$(xbar): cut $(cut_value(cut, xv)) above θ=$(t) at $(xv)")
             end
         end
+        pareto == PARETO_CORE_POINT && JuBiC._update_core_point!(con, Dict(a => Float64(xbar[a]) for a in A))
     end
     @test failures == String[]
 end
@@ -151,9 +175,13 @@ end
 
 @testset "Simple bilevel example" begin test_gbc_simple_bilevel() end
 @testset "Instance files round trip" begin test_gbc_solver_instance_io_roundtrip() end
+@testset "Connector time statistics" begin test_gbc_connector_time_stats() end
 @testset "Feasibility cuts" begin test_gbc_feasibility_cuts() end
 @testset "Time limit: unseparated incumbent" begin test_gbc_time_limit_incumbent() end
 @testset "Connector cuts: $(connector)" for connector in (:dual, :primal, :combinatorial)
     test_connector_cuts(connector)
+end
+@testset "Connector cuts: core point, $(connector)" for connector in (:dual, :primal)
+    test_connector_cuts(connector, PARETO_CORE_POINT)
 end
 @testset "Two followers" begin test_gbc_two_follower() end

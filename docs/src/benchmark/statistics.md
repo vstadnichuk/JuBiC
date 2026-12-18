@@ -60,10 +60,12 @@ Except for MibS, the solvers also collect
 | `NBigMlagCuts` | Number of Lagrangian cuts computed to strengthen the big-M coefficients (only with `big_m_with_lc = true`) |
 | `SepaTimeCut` | Time spent generating cuts, part of `SepaTime` |
 | `runtime_preprocessingGBC` | Time to build the cut-generating LPs before the master solve, not part of `runtime` |
-| `ConnectorLPTimeLP` | Time spent solving the cut-generating LPs |
-| `ConnectorLPTimePricing` | Time spent in follower solves while generating cuts |
-| `ConnectorLPTimePareto` | Time spent computing Pareto-optimal cuts |
-| `ConnectorLPTimeTotal` | Sum of the three times above |
+| `ConnectorLPTimeLP` | Time spent solving the cut-generating LPs, outside a separate Pareto phase |
+| `ConnectorLPTimePricing` | Time spent in follower solves while generating cuts, outside a separate Pareto phase |
+| `ConnectorParetoStep` | How the [Pareto step](../core/connector/index.md#Pareto-Optimal-Cuts) runs: `"none"`; `"hierarchical"` (dual connector with Gurobi and `PARETO_OPTIMALITY_ONLY`: a second objective in the same LP solves, so its time is part of `ConnectorLPTimeLP` and `ConnectorLPTimePricing`); `"separate phase"`; or `"minimal cover"` (combinatorial connector, not timed separately) |
+| `ConnectorLPTimeParetoDual`, `ConnectorLPTimeParetoPrimal` | Time of the separate Pareto phase of the dual connector (`PARETO_CORE_POINT`, or `PARETO_OPTIMALITY_ONLY` without Gurobi) and of the primal connector |
+| `ConnectorLPTimeParetoBlC` | Time of the Pareto phase of the Benders-like coefficient LP (only with `big_m_with_lc = true`) |
+| `ConnectorLPTimeTotal` | Sum of the times above |
 | `ConnectorLPIterations` | Number of iterations of the cut-generating LPs |
 | `parallel_connector_workers_used` | Number of workers used |
 | `NOptCutValidationWarnings` | Number of optimality cuts that did not reproduce the follower value at the current leader solution (numerical warning) |

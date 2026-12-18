@@ -76,10 +76,9 @@ function solve_with_GBC!(inst::Instance, param::GBCparam)
     new_stat!(param.stats, "NBigMlagCuts", 0)  # number of Lagrangian cuts computed to obtain better big M coef. 
     new_stat!(param.stats, "SepaTime", 0)  # time spend in separator
     new_stat!(param.stats, "SepaTimeCut", 0)  # time spend in separator for generating cuts only
-    new_stat!(param.stats, "ConnectorLPTimeLP", 0.0)  # time spent solving the connector LP relaxation
-    new_stat!(param.stats, "ConnectorLPTimePricing", 0.0)  # time spent in subsolver pricing / separation calls
-    new_stat!(param.stats, "ConnectorLPTimePareto", 0.0)  # time spent in pareto refinement inside connectors
-    new_stat!(param.stats, "ConnectorLPTimeTotal", 0.0)  # disjoint sum of LP, pricing, and Pareto connector time
+    # disjoint connector times: LP solves, pricing, separate Pareto phases (by connector); total = sum
+    _ensure_connector_time_stats!(param.stats)
+    new_stat!(param.stats, "ConnectorParetoStep", _connector_pareto_step(param))
     new_stat!(param.stats, "ConnectorLPIterations", 0)  # number of connector LP resolve/pricing iterations
     new_stat!(param.stats, "parallel_separation", param.parallel_separation)
     master_threads = resolve_nthreads!(param.stats, "threads_master", param.threads_master; context="the master MIP")
@@ -535,10 +534,7 @@ function _local_gbc_param(params::GBCparam; runtime=params.runtime)
     local_stats = RunStats()
     new_stat!(local_stats, "threads_master_used", get(params.stats.data, "threads_master_used", 1))
     new_stat!(local_stats, "threads_sub_con_used", get(params.stats.data, "threads_sub_con_used", 1))
-    new_stat!(local_stats, "ConnectorLPTimeLP", 0.0)
-    new_stat!(local_stats, "ConnectorLPTimePricing", 0.0)
-    new_stat!(local_stats, "ConnectorLPTimePareto", 0.0)
-    new_stat!(local_stats, "ConnectorLPTimeTotal", 0.0)
+    _ensure_connector_time_stats!(local_stats)
     new_stat!(local_stats, "ConnectorLPIterations", 0)
     return GBCparam(
         params.solver,
@@ -581,7 +577,7 @@ function _format_parallel_gbc_task_error(subname::AbstractString, err, bt; worke
 end
 
 function _merge_parallel_gbc_stats!(target::RunStats, local_stats::RunStats)
-    for key in ("ConnectorLPTimeLP", "ConnectorLPTimePricing", "ConnectorLPTimePareto", "ConnectorLPTimeTotal", "ConnectorLPIterations")
+    for key in (CONNECTOR_TIME_KEYS..., "ConnectorLPIterations")
         if haskey(local_stats.data, key)
             add_stat!(target, key, local_stats.data[key])
         end
@@ -1028,6 +1024,11 @@ function gbc_callback_function(cb_data, master::Master, sub_names, clps, subObj,
             end
 
             _track_verified_solution!(cb_data, master, sub_names, subObj_val, msol_subvalue_mapping, msolkey, verified)
+
+            # Gurobi accepts a candidate without violated cuts as its new incumbent: move the core points toward it
+            if parameter.pareto == PARETO_CORE_POINT && isempty(lazy) && !deadline_hit
+                foreach(con -> _update_core_point!(con, x_vals), clps)
+            end
 
             # add lazy cuts to master model
             map(cu -> MOI.submit(master.model, MOI.LazyConstraint(cb_data), cu), lazy)
